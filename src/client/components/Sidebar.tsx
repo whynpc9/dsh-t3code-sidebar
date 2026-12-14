@@ -10,21 +10,22 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import {
   AnimatedRows, HoverCardGroup, IconAlarmClockOutlineRegular, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular,
   IconArchiveOutlineRegular, IconCheckCircleOutlineRegular, IconChecklistOutlineRegular, IconCloseFillRegular,
-  IconFlatListOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular, IconPinOutlineRegular, IconPlayOutlineRegular,
+  IconFlatListOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular, IconLayersOutlineRegular, IconPinOutlineRegular, IconPlayOutlineRegular,
   IconProjectAddOutlineRegular, IconQueueOutlineRegular, IconSearchOutlineRegular, IconSettingsOutlineRegular,
   IconSlidersTwoOutlineRegular, Menu, StateDot, Toast, Tooltip, type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Key } from '../locales.ts'
 import {
   buildRows, hostActivityKnown, flatRows, nextFocusIndex, requiredWatermark, sanitizeQuery, searchResults, statusSections, visibleUnder, watermarkRows, workspaceGroups,
-  WATERMARK_BASE, type ArchivedFilter, type ContentHit, type GroupBy, type Row, type SectionKey,
+  WATERMARK_BASE, type ArchivedFilter, type ContentHit, type GroupBlock, type GroupBy, type Row, type SectionKey,
 } from '../model.ts'
+import { snoozePresets } from '../../domain/time.ts'
 import type { Readable } from '../store.ts'
-import type { Prefs, Runtime, SearchPage } from '../runtime.ts'
+import { threadGroupKey, type Prefs, type Runtime, type SearchPage } from '../runtime.ts'
 import { FlatSessionList } from './FlatSessionList.tsx'
-import { AddWorkspaceDialog, RemoveWorkspaceDialog, RenameWorkspaceDialog, ResumeDialog, SnoozeDialog } from './Dialogs.tsx'
+import { AddWorkspaceDialog, GroupDialog, RemoveWorkspaceDialog, RenameGroupDialog, RenameWorkspaceDialog, ResumeDialog, SnoozeDialog } from './Dialogs.tsx'
 import {
-  cx, GroupRow, GroupSessionRows, SearchResultRow, workspaceMenuIcons, WorkspaceHoverContent,
+  cx, DOT, GroupRow, GroupSessionRows, type GroupAction, SearchResultRow, workspaceMenuIcons, WorkspaceHoverContent,
   type ContextMenuBindings, type RowEnv,
 } from './Rows.tsx'
 
@@ -150,6 +151,7 @@ export function TaskSidebar({ runtime, wide = true, expandSidebar, useContextMen
   const prefs = use(runtime.prefs)
   const snoozeTarget = use(runtime.snoozeRequest)
   const resumeTarget = use(runtime.resumeRequest)
+  const groupTarget = use(runtime.groupRequest)
   const notice = use(runtime.notice)
   const now = useNow(30_000) + backend.clockOffset
   const { groupBy, archivedFilter } = prefs
@@ -237,6 +239,7 @@ export function TaskSidebar({ runtime, wide = true, expandSidebar, useContextMen
 
   // ── Dialogs ──
   const [workspaceDialog, setWorkspaceDialog] = useState<WorkspaceDialog | null>(null)
+  const [renameGroup, setRenameGroup] = useState<{ readonly id: string; readonly name: string } | null>(null)
 
   // ── Native ⌘K / ⌘O: the native workspace commands only raise requests for the
   //    browser that owns this slot; consume them as the native browser would. ──
@@ -398,10 +401,92 @@ export function TaskSidebar({ runtime, wide = true, expandSidebar, useContextMen
   const archivedOnly = archivedFilter === 'only'
   const emptySessions = <EmptySessions archivedOnly={archivedOnly} onLeaveArchivedOnly={leaveArchivedOnly} t={t} />
   const visibleGrouping = wide && normalizedQuery === '' ? groupBy : null
+  // Thread groups (beta) need the setting and a Host that stores them.
+  const threadGroups = prefs.threadGroups && backend.kind === 'host' && backend.capabilities.threadGroups
+  const groupCatalog = threadGroups ? backend.groups.items : null
   const sections = useMemo(
-    () => visibleGrouping === 'status' ? statusSections(rows, archivedFilter, { workingSection: prefs.workingSection }) : null,
-    [visibleGrouping, rows, archivedFilter, prefs.workingSection],
+    () => visibleGrouping === 'status'
+      ? statusSections(rows, archivedFilter, { workingSection: prefs.workingSection, groups: groupCatalog ?? [] })
+      : null,
+    [visibleGrouping, rows, archivedFilter, prefs.workingSection, groupCatalog],
   )
+
+  /** Run one command for each session under a group heading; report once if any failed. */
+  const runForGroup = (members: readonly Row[], send: (row: Row) => Promise<boolean>) => {
+    void Promise.all(members.map(send)).then((results) => {
+      const done = results.filter(Boolean).length
+      if (done < results.length) runtime.notify(t('group.partial', { done, total: results.length }))
+    })
+  }
+  const commandForGroup = (members: readonly Row[], action: Parameters<Runtime['command']>[1]) => {
+    runForGroup(members, async row => (await runtime.command(row.sessionId, action, { quiet: true })).ok)
+  }
+
+  /** The heading menu of one thread group in one status section. */
+  const threadGroupActions = (sectionKey: SectionKey, block: GroupBlock): GroupAction[] => {
+    const { group } = block
+    const members = block.rows
+    const actions: GroupAction[] = []
+    // Every workspace the group's sessions use (in any section): where a new session can start.
+    const workspaceIds = [...new Set(rows.filter(row => row.record?.group?.id === group.id && row.workspaceId !== null)
+      .map(row => row.workspaceId as string))]
+    const titleOf = (id: string) => workspaces.items.find(workspace => workspace.workspaceId === id)?.title ?? id
+    actions.push(workspaceIds.length > 1
+      ? {
+          id: 'new-session', label: t('group.newSession'), run: () => {},
+          children: workspaceIds.map(id => ({
+            id: `new-session:${id}`, label: t('group.newSessionIn', { workspace: titleOf(id) }),
+            run: () => { runtime.startSessionInGroup(group.id, id) },
+          })),
+        }
+      : { id: 'new-session', label: t('group.newSession'), run: () => { runtime.startSessionInGroup(group.id, workspaceIds[0]) } })
+    if (sectionKey === 'pinned') {
+      actions.push({ id: 'unpin', label: t('group.unpin'), separatorBefore: true, run: () => { for (const row of members) runtime.unpin(row.sessionId) } })
+    }
+    if (sectionKey === 'active' || sectionKey === 'working') {
+      const loose = members.filter(row => !row.native.pinned)
+      actions.push({ id: 'pin', label: t('group.pin'), separatorBefore: true, run: () => { for (const row of loose) runtime.pin(row.sessionId) } })
+      actions.push({
+        id: 'snooze', label: t('group.snooze'), run: () => {},
+        children: snoozePresets(now).map(preset => ({
+          id: `snooze:${preset.id}`, label: t(`preset.${preset.id}` as Key),
+          run: () => { commandForGroup(loose, { kind: 'snooze', until: preset.until }) },
+        })),
+      })
+      actions.push({ id: 'settle', label: t('group.settle'), run: () => { commandForGroup(loose, { kind: 'settle' }) } })
+    }
+    if (sectionKey === 'snoozed') {
+      actions.push({ id: 'wake', label: t('group.wake'), separatorBefore: true, run: () => { commandForGroup(members, { kind: 'reopen' }) } })
+      actions.push({ id: 'settle', label: t('group.settle'), run: () => { commandForGroup(members, { kind: 'settle' }) } })
+    }
+    if (sectionKey === 'settled') {
+      actions.push({ id: 'reopen', label: t('group.reopen'), separatorBefore: true, run: () => { commandForGroup(members, { kind: 'reopen' }) } })
+    }
+    actions.push(
+      { id: 'rename', label: t('group.rename'), icon: workspaceMenuIcons.rename, separatorBefore: true, run: () => { setRenameGroup({ id: group.id, name: group.name }) } },
+      { id: 'ungroup', label: t('group.ungroup'), danger: true, run: () => { void runtime.groupCommand(group.id, { kind: 'ungroup' }) } },
+    )
+    return actions
+  }
+
+  /** One thread group's heading and rows within a status section. */
+  const threadGroupBlock = (sectionKey: SectionKey, block: GroupBlock): ReactNode => {
+    const key = threadGroupKey(sectionKey, block.group.id)
+    const collapsed = isCollapsed(key, COLLAPSED_BY_DEFAULT.has(sectionKey))
+    rowKeys.push(`group:${key}`)
+    const currentRows = block.rows.filter(row => row.current)
+    const status = block.status === null ? null : { state: DOT[block.status], label: t('group.status', { status: t(`status.${block.status}` as Key) }) }
+    return (
+      <div key={key} className="t3sb-thread-group" data-thread-group={block.group.id}>
+        <GroupRow rowKey={`group:${key}`} icon={<IconLayersOutlineRegular />} title={block.group.name} t={t}
+          expanded={!collapsed} count={block.rows.length} status={status} active={collapsed && currentRows.length > 0}
+          menuLabel={t('group.actions.aria', { name: block.group.name })}
+          onToggle={() => { if (!collapsed) dropMark(key); setCollapsed(key, !collapsed) }}
+          menu={threadGroupActions(sectionKey, block)} />
+        {groupBody(key, collapsed ? currentRows : block.rows, !collapsed && sectionKey === 'settled', sectionKey !== 'pinned')}
+      </div>
+    )
+  }
   const ungroupedTitle = visibleGrouping === 'workspace' ? t('group.ungrouped') : ''
   const groups = useMemo(
     () => visibleGrouping === 'workspace' ? workspaceGroups(rows, workspaces, archivedFilter, ungroupedTitle) : null,
@@ -423,7 +508,12 @@ export function TaskSidebar({ runtime, wide = true, expandSidebar, useContextMen
           <GroupRow rowKey={`group:${key}`} icon={SECTION_ICON[section.key]} title={t(`section.${section.key}` as Key)}
             expanded={!collapsed} count={section.rows.length} active={collapsed && currentRows.length > 0} t={t}
             onToggle={() => { if (!collapsed) dropMark(key); setCollapsed(key, !collapsed) }} />
-          {groupBody(key, collapsed ? currentRows : section.rows, !collapsed && !UNCAPPED.has(section.key), section.key !== 'pinned')}
+          {collapsed
+            ? groupBody(key, currentRows, false, section.key !== 'pinned')
+            : <>
+                {section.groups.map(block => threadGroupBlock(section.key, block))}
+                {groupBody(key, section.loose, !UNCAPPED.has(section.key), section.key !== 'pinned')}
+              </>}
         </div>
       )
     })
@@ -611,6 +701,10 @@ export function TaskSidebar({ runtime, wide = true, expandSidebar, useContextMen
         onClose={() => { closeSnooze(snoozeTarget) }} />}
       {resumeTarget !== null && <ResumeDialog key={resumeTarget} runtime={runtime} sessionId={resumeTarget}
         onClose={() => { closeResume(resumeTarget) }} />}
+      {groupTarget !== null && <GroupDialog key={groupTarget} runtime={runtime} sessionId={groupTarget}
+        onClose={() => { if (runtime.groupRequest.getSnapshot() === groupTarget) runtime.groupRequest.set(null) }} />}
+      {renameGroup !== null && <RenameGroupDialog key={renameGroup.id} runtime={runtime} groupId={renameGroup.id} title={renameGroup.name}
+        onClose={() => { setRenameGroup(null) }} />}
       {workspaceDialog?.kind === 'add' && <AddWorkspaceDialog runtime={runtime} onClose={() => { setWorkspaceDialog(null) }} />}
       {workspaceDialog?.kind === 'rename' && (
         <RenameWorkspaceDialog runtime={runtime} workspaceId={workspaceDialog.workspaceId} title={workspaceDialog.title} onClose={() => { setWorkspaceDialog(null) }} />

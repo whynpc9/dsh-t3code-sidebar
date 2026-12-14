@@ -24,6 +24,12 @@ async function openPage() {
   page.on('pageerror', e => errors.push(e.message))
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text().slice(0, 300)) })
   await page.goto(url)
+  // The Working section is off by default (0.1.0); this scenario checks it.
+  await page.evaluate(() => {
+    const key = 't3-sidebar:v1:prefs'
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key) ?? '{}'), workingSection: true }))
+  })
+  await page.reload()
   await page.waitForSelector('[data-t3-sidebar]', { timeout: 30000 })
   await page.getByRole('button', { name: 'Continue' }).click({ timeout: 3000 }).catch(() => {})
   return page

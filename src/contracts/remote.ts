@@ -11,7 +11,7 @@
  */
 import { z, type ZodType } from 'zod'
 import {
-  CommandInputSchema, CommandResultSchema, FollowEventSchema, HistorySearchInputSchema, HistorySearchResultSchema, PolicyInputSchema,
+  CommandInputSchema, CommandResultSchema, FollowEventSchema, GroupCommandInputSchema, GroupCommandResultSchema, HistorySearchInputSchema, HistorySearchResultSchema, PolicyInputSchema,
   PolicyPreviewSchema, PolicyResultSchema, PreviewInputSchema, SnapshotSchema, TransitionSchema,
 } from './schema.ts'
 
@@ -74,6 +74,13 @@ export const REMOTE_SPEC = {
       description: 'Apply one idempotent, revision-checked task command.',
       parameters: [param('t3CommandInput', CommandInputSchema, 'CommandInput')],
       result: codec(CommandResultSchema, 'CommandResult'),
+    },
+    [`${NAMESPACE}/groupCommand`]: {
+      service: SERVICE_KEY,
+      invocation: direct,
+      description: 'Rename a thread group, or ungroup its sessions (beta); absent from older Hosts.',
+      parameters: [param('t3GroupCommandInput', GroupCommandInputSchema, 'GroupCommandInput')],
+      result: codec(GroupCommandResultSchema, 'GroupCommandResult'),
     },
     [`${NAMESPACE}/setPolicy`]: {
       service: SERVICE_KEY,

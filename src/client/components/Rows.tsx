@@ -9,7 +9,7 @@ import {
   HoverCard, IconAlarmClockOutlineRegular, IconArchiveOutlineRegular, IconCheckCircleOutlineRegular,
   IconEditOutlineRegular, IconEllipsisOutlineRegular, IconNewChatOutlineRegular, IconPinFillRegular, IconPinOutlineRegular,
   IconTrashOutlineRegular, IconTriangleRightFillRegular, IconUnarchiveOutlineRegular,
-  Menu, relativeTime, StateDot, Tooltip, type StateDotState,
+  Menu, relativeTime, StateDot, Tooltip, type MenuEntry, type StateDotState,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { settle } from '../../domain/commands.ts'
 import { DAY_MS, emptyRecord } from '../../domain/types.ts'
@@ -46,7 +46,7 @@ export interface RowEnv {
 
 // ── Status presentation ──────────────────────────────────────────────────────
 
-const DOT: Record<RowStatus, StateDotState> = {
+export const DOT: Record<RowStatus, StateDotState> = {
   approval: 'warning',
   input: 'warning',
   attention: 'warning',
@@ -392,9 +392,34 @@ export const SessionRow = memo(function SessionRow({ row, env, showPin, menuOpen
 export interface GroupAction {
   readonly id: string
   readonly label: string
-  readonly icon: ReactNode
+  readonly icon?: ReactNode
   readonly danger?: boolean
+  /** Draw a separator above this action. */
+  readonly separatorBefore?: boolean
+  /** A submenu; `run` is not called for an action that has one. */
+  readonly children?: readonly GroupAction[]
   readonly run: () => void
+}
+
+function menuEntries(actions: readonly GroupAction[]): MenuEntry[] {
+  const entries: MenuEntry[] = []
+  for (const action of actions) {
+    if (action.separatorBefore === true && entries.length > 0) entries.push({ type: 'separator', id: `${action.id}:separator` })
+    entries.push({
+      id: action.id, label: action.label, icon: action.icon, danger: action.danger === true,
+      ...(action.children === undefined ? {} : { submenu: menuEntries(action.children) }),
+    })
+  }
+  return entries
+}
+
+function findAction(actions: readonly GroupAction[], id: string): GroupAction | undefined {
+  for (const action of actions) {
+    if (action.id === id) return action
+    const nested = action.children === undefined ? undefined : findAction(action.children, id)
+    if (nested !== undefined) return nested
+  }
+  return undefined
 }
 
 /**
@@ -415,6 +440,12 @@ export function GroupRow(props: {
   onCreate?: () => void
   hover?: ReactNode
   copyText?: string
+  /** Shown in place of the count while collapsed (a thread group's most urgent status). */
+  status?: { readonly state: StateDotState; readonly label: string } | null
+  /** Accessible name of the actions button (default: the workspace wording). */
+  menuLabel?: string
+  /** Accessible name of the New session button (default: the workspace wording). */
+  createLabel?: string
 }) {
   const { t, expanded } = props
   const [menuOpen, setMenuOpen] = useState(false)
@@ -443,7 +474,13 @@ export function GroupRow(props: {
       </span>
       <span className="t3sb-group-text">
         <span className="t3sb-title">{props.title}</span>
-        {!expanded && props.count > 0 && <span className="t3sb-group-count" aria-label={t('section.count', { n: props.count })}>{props.count}</span>}
+        {!expanded && props.status != null && (
+          <span className="t3sb-group-status" title={props.status.label}>
+            <StateDot state={props.status.state} />
+            <span className="t3sb-visually-hidden">{props.status.label}</span>
+          </span>
+        )}
+        {!expanded && props.status == null && props.count > 0 && <span className="t3sb-group-count" aria-label={t('section.count', { n: props.count })}>{props.count}</span>}
       </span>
       {(menu.length > 0 || props.onCreate !== undefined) && (
         <span className="t3sb-row-actions" onClick={(event) => { event.stopPropagation() }}>
@@ -451,13 +488,18 @@ export function GroupRow(props: {
             <Menu
               open={menuOpen}
               onClose={() => { setMenuOpen(false) }}
-              items={menu.map(action => ({ id: action.id, label: action.label, icon: action.icon, danger: action.danger === true }))}
-              onSelect={(id) => { setMenuOpen(false); menu.find(action => action.id === id)?.run() }}
+              items={menuEntries(menu)}
+              onSelect={(id) => {
+                const action = findAction(menu, id)
+                if (action?.children !== undefined) return
+                setMenuOpen(false)
+                action?.run()
+              }}
               align="start"
               dense
               portal
               anchor={(
-                <button ref={buttonRef} type="button" className="t3sb-icon-button" aria-label={t('actions.workspace.aria', { name: props.title })}
+                <button ref={buttonRef} type="button" className="t3sb-icon-button" aria-label={props.menuLabel ?? t('actions.workspace.aria', { name: props.title })}
                   aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => { setMenuOpen(open => !open) }}>
                   <IconEllipsisOutlineRegular size={14} />
                 </button>
@@ -466,7 +508,7 @@ export function GroupRow(props: {
           )}
           {props.onCreate !== undefined && (
             <Tooltip label={t('actions.newSession')} side="bottom" align="end" delayMs={500} portal>
-              <button type="button" className="t3sb-icon-button" aria-label={t('actions.newSession.aria', { name: props.title })}
+              <button type="button" className="t3sb-icon-button" aria-label={props.createLabel ?? t('actions.newSession.aria', { name: props.title })}
                 onClick={() => { props.onCreate?.() }}>
                 <IconNewChatOutlineRegular size={14} />
               </button>

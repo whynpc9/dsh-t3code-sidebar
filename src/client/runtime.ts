@@ -2,8 +2,8 @@
  * The object the Client `apply` hands to the slot components: observable
  * sources plus actions. Components never touch `ctx` directly.
  */
-import type { CommandAction, PolicyPreview } from '../contracts/schema.ts'
-import type { BackendState, CommandOutcome, PolicyDraft, PolicyOutcome } from './backend.ts'
+import type { CommandAction, GroupCommandAction, PolicyPreview } from '../contracts/schema.ts'
+import type { BackendState, CommandOutcome, GroupOutcome, PolicyDraft, PolicyOutcome } from './backend.ts'
 import type { Key } from './locales.ts'
 import type { ArchivedFilter, ContentHit, GroupBy, SessionsSnapshot, StatusSnapshot, WorkspacesSnapshot } from './model.ts'
 import type { ShortcutRequests, SlotStatus } from './native-bridge.ts'
@@ -30,7 +30,16 @@ export interface Prefs {
    * search whenever the Host cannot answer.
    */
   readonly historySearch: boolean
-  /** Explicit collapse state: `status:<section>` or `workspace:<group key>` → collapsed. */
+  /**
+   * Thread groups (beta): lay grouped sessions out under their group's
+   * heading in the status sections and offer the group actions. Off by
+   * default; the groups themselves are kept on the Host either way.
+   */
+  readonly threadGroups: boolean
+  /**
+   * Explicit collapse state: `status:<section>`, `workspace:<group key>` or
+   * `thread-group:<section>:<group id>` → collapsed.
+   */
   readonly collapsed: Readonly<Record<string, boolean>>
   /** Per-browser read marker: last turn-end seq seen in the main view. */
   readonly lastSeen: Readonly<Record<string, number>>
@@ -42,9 +51,14 @@ export const DEFAULT_PREFS: Prefs = {
   workingSection: false,
   offPeakSnooze: true,
   historySearch: false,
+  threadGroups: false,
   collapsed: {},
   lastSeen: {},
 }
+
+/** Collapse-key prefix of a thread group's heading in one status section. */
+export const THREAD_GROUP_KEY = 'thread-group:'
+export const threadGroupKey = (section: string, groupId: string): string => `${THREAD_GROUP_KEY}${section}:${groupId}`
 
 const GROUP_BY: readonly GroupBy[] = ['status', 'workspace', 'flat']
 const ARCHIVED_FILTERS: readonly ArchivedFilter[] = ['default', 'show', 'only']
@@ -68,19 +82,20 @@ export function migratePrefs(raw: unknown): Prefs {
   const workingSection = raw['workingSection'] === true
   const offPeakSnooze = raw['offPeakSnooze'] !== false
   const historySearch = raw['historySearch'] === true
+  const threadGroups = raw['threadGroups'] === true
   const collapsed: Record<string, boolean> = {}
   if (isRecord(raw['collapsed'])) {
     for (const [key, value] of Object.entries(raw['collapsed'])) {
       if (typeof value !== 'boolean') continue
       if (key.startsWith('tasks:')) collapsed[`status:${key.slice('tasks:'.length)}`] = value
-      else if (key.startsWith('status:') || key.startsWith('workspace:')) collapsed[key] = value
+      else if (key.startsWith('status:') || key.startsWith('workspace:') || key.startsWith(THREAD_GROUP_KEY)) collapsed[key] = value
     }
   }
   const lastSeen: Record<string, number> = {}
   if (isRecord(raw['lastSeen'])) {
     for (const [key, value] of Object.entries(raw['lastSeen'])) if (typeof value === 'number') lastSeen[key] = value
   }
-  return { groupBy, archivedFilter, workingSection, offPeakSnooze, historySearch, collapsed, lastSeen }
+  return { groupBy, archivedFilter, workingSection, offPeakSnooze, historySearch, threadGroups, collapsed, lastSeen }
 }
 
 export interface SearchPage {
@@ -134,11 +149,19 @@ export interface Runtime {
   openSessionMenu(sessionId: string, displayTitle: string, point: { x: number; y: number }): void
   /** The row "…" button: open the session menu, or close it when it is already open for this session. */
   toggleSessionMenu(sessionId: string, displayTitle: string, point: { x: number; y: number }): void
-  command(sessionId: string, action: CommandAction): Promise<CommandOutcome>
+  /** Send one task command; a failure is shown as a notice unless `quiet` (the caller reports it). */
+  command(sessionId: string, action: CommandAction, options?: { readonly quiet?: boolean }): Promise<CommandOutcome>
   setPolicy(draft: PolicyDraft): Promise<PolicyOutcome>
   listTransitions(limit: number): Promise<readonly Transition[]>
   /** Host evaluation of the stored policy (null) or a draft; null without the Host. */
   previewPolicy(draft: PolicyDraft | null): Promise<PolicyPreview | null>
+  /** Rename or ungroup a thread group; a failure is also shown as a notice. */
+  groupCommand(groupId: string, action: GroupCommandAction): Promise<GroupOutcome>
+  /**
+   * Start a session that joins `groupId` once its first message is sent
+   * (a blank session that is never sent joins nothing).
+   */
+  startSessionInGroup(groupId: string, workspaceId?: string): void
   search(query: string, signal: AbortSignal): Promise<SearchPage>
   createWorkspace(path: string): Promise<void>
   renameWorkspace(workspaceId: string, title: string): Promise<void>
@@ -153,6 +176,8 @@ export interface Runtime {
   readonly snoozeRequest: Store<string | null>
   /** "Resume at off-peak…" requests raised from the context menu. */
   readonly resumeRequest: Store<string | null>
+  /** "Add to group…" / "Move to group…" requests raised from the context menu (a session id). */
+  readonly groupRequest: Store<string | null>
   readonly notice: Store<{ readonly text: string; readonly seq: number } | null>
   /** Whether this plugin's registration renders `sidebar.workspaces` (S01 diagnostics). */
   readonly slotStatus: Readable<SlotStatus>

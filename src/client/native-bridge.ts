@@ -1,6 +1,6 @@
 /**
  * What this plugin reads from the `sidebar.workspaces` slot registry
- * (`ctx.slots.entries` / `ctx.slots.subscribe`, public in ui-slots 0.2.2-rc.1):
+ * (`ctx.slots.entries` / `ctx.slots.subscribe`, public in ui-slots 0.2.2-rc.1 and 0.3.0-rc.1):
  *
  * - Which registration renders (the lowest priority wins). When another
  *   plugin shadows this one, the settings page says so (S01 diagnostics).

@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'))
 
-/** Browser platform module table of @deepseek-ai/dsh-web 0.2.2-rc.1 (PLATFORM_MODULES). */
+/** Browser platform module table of @deepseek-ai/dsh-web (PLATFORM_MODULES; unchanged from 0.2.2-rc.1 to 0.3.0-rc.1). */
 export const PLATFORM_MODULES = [
   'react',
   'react/jsx-runtime',

@@ -23,6 +23,7 @@ import {
   PROTOCOL_VERSION,
   type Capabilities, type CommandAction, type CommandInput, type CommandResult, type FollowEvent, type HistorySearchResult, type PolicyPreview,
   type PolicyResult, type Snapshot, type TaskView,
+  type GroupCatalog, type GroupCommandAction, type GroupCommandResult,
 } from '../contracts/schema.ts'
 import { acknowledgeResult, reconcile, reopen, setPolicyOverride, settle, snooze, type Transition } from '../domain/commands.ts'
 import {
@@ -50,6 +51,8 @@ export interface BackendState {
   readonly tasks: ReadonlyMap<string, TaskView>
   readonly policy: TimePolicy
   readonly capabilities: Capabilities
+  /** Thread groups (beta); empty without a Host that stores them. */
+  readonly groups: GroupCatalog
   /** serverNow − Date.now() at the last baseline/delta. */
   readonly clockOffset: number
   /** Why the browser-only backend is in use, or why connecting is being retried. */
@@ -76,6 +79,7 @@ export interface CommandContext {
 interface Unconfirmed { readonly ok: false; readonly code: 'UNCONFIRMED'; readonly message: string }
 export type CommandOutcome = CommandResult | (Unconfirmed & { readonly task: null })
 export type PolicyOutcome = PolicyResult | (Unconfirmed & { readonly policy: TimePolicy })
+export type GroupOutcome = GroupCommandResult
 
 /** Result of an operation whose reply was lost, learned after reconnecting. */
 export interface RecoveryNotice {
@@ -101,6 +105,8 @@ export interface TaskBackend {
   listTransitions(limit: number): Promise<readonly { at: number; sessionId: string; from: string; to: string; reason: string }[]>
   /** Evaluate the stored policy (draft null) or an unsaved draft; null when unavailable. */
   previewPolicy(draft: PolicyDraft | null): Promise<PolicyPreview | null>
+  /** Rename or ungroup a thread group (Host only). */
+  groupCommand(groupId: string, action: GroupCommandAction): Promise<GroupOutcome>
   /**
    * Opt-in Host history search; null when this backend, the Host (older
    * version, non-owner caller, no persistence) or the call cannot answer.
@@ -110,7 +116,8 @@ export interface TaskBackend {
   dispose(): void
 }
 
-const NO_CAPABILITIES: Capabilities = { hostActivity: false, sessionEvents: false, hostPending: false, hostSchedule: false }
+const NO_CAPABILITIES: Capabilities = { hostActivity: false, sessionEvents: false, hostPending: false, hostSchedule: false, threadGroups: false }
+const NO_GROUPS: GroupCatalog = { revision: 0, items: [] }
 const DEFAULT_POLICY: TimePolicy = {
   revision: 0, autoSettleAfterDays: DEFAULT_AUTO_SETTLE_DAYS, keepUnacknowledgedFailures: false,
   keepUnacknowledgedResults: false, workspaceOverrides: {},
@@ -122,6 +129,7 @@ export const initialBackendState: BackendState = {
   tasks: new Map(),
   policy: DEFAULT_POLICY,
   capabilities: NO_CAPABILITIES,
+  groups: NO_GROUPS,
   clockOffset: 0,
   reason: null,
   failure: null,
@@ -145,6 +153,8 @@ export interface T3Remote {
   setPolicy(input: unknown): Promise<RemoteResult<PolicyResult>>
   listTransitions(limit: number): Promise<RemoteResult<readonly { at: number; sessionId: string; from: string; to: string; reason: string }[]>>
   previewPolicy?(input: unknown): Promise<RemoteResult<PolicyPreview>>
+  /** Absent from older Hosts (a missing method). */
+  groupCommand?(input: unknown): Promise<RemoteResult<GroupCommandResult>>
   /** Absent from the spec of older Clients; an older Host answers it as a missing method. */
   searchHistory?(input: unknown, signal?: AbortSignal): Promise<RemoteResult<HistorySearchResult>>
 }
@@ -382,6 +392,7 @@ export class HostBackend implements TaskBackend {
       tasks: new Map(snapshot.tasks.map(task => [task.sessionId, task])),
       policy: snapshot.policy,
       capabilities: snapshot.capabilities,
+      groups: snapshot.groups,
       clockOffset: snapshot.serverNow - Date.now(),
       reason: null,
       failure: null,
@@ -491,6 +502,7 @@ export class HostBackend implements TaskBackend {
       ...current,
       tasks: tasks ?? current.tasks,
       policy,
+      groups: event.groups !== null && event.groups.revision > current.groups.revision ? event.groups : current.groups,
       clockOffset: event.serverNow - Date.now(),
     })
   }
@@ -699,6 +711,31 @@ export class HostBackend implements TaskBackend {
     }
   }
 
+  async groupCommand(groupId: string, action: GroupCommandAction): Promise<GroupOutcome> {
+    const api = this.api
+    const groups = this.state.getSnapshot().groups
+    if (api?.groupCommand === undefined || !this.isReady()) {
+      return { ok: false, code: 'BASELINE_PENDING', message: 'reconnecting: waiting for a fresh baseline', groups }
+    }
+    const generation = this.generation
+    let result: RemoteResult<GroupCommandResult>
+    try {
+      result = await api.groupCommand({ protocolVersion: PROTOCOL_VERSION, groupId, action })
+    } catch (error) {
+      result = { ok: false, error: error as RemoteFailureLike }
+    }
+    if (!result.ok || result.value === undefined) {
+      this.checkForbidden(generation, result.error)
+      return { ok: false, code: refusalCode(result.error) ?? 'STORAGE_UNAVAILABLE', message: describeFailure(result.error), groups }
+    }
+    // A reply can arrive after a newer delta: adopt the catalog only if it is newer.
+    const state = this.state.getSnapshot()
+    if (this.isCurrent(generation) && result.value.groups.revision > state.groups.revision) {
+      this.state.set({ ...state, groups: result.value.groups })
+    }
+    return result.value
+  }
+
   async listTransitions(limit: number) {
     if (this.api === null || !this.isReady()) return []
     const generation = this.generation
@@ -771,6 +808,7 @@ export class LocalBackend implements TaskBackend {
       tasks: this.views(),
       policy: { ...DEFAULT_POLICY, autoSettleAfterDays: null },
       capabilities: NO_CAPABILITIES,
+      groups: NO_GROUPS,
       clockOffset: 0,
       reason,
       failure,
@@ -846,6 +884,10 @@ export class LocalBackend implements TaskBackend {
     if (action.kind === 'snooze' && action.resume !== undefined) {
       return { ok: false, code: 'SCHEDULE_UNAVAILABLE', message: 'resuming needs the Host schedule service', task: null }
     }
+    // Thread groups are stored on the Host only.
+    if (action.kind === 'join-group' || action.kind === 'leave-group') {
+      return { ok: false, code: 'UNSUPPORTED_HOST', message: 'thread groups need the Host service', task: null }
+    }
     let outcome: Transition | undefined
     let base: TaskRecord | undefined
     // Applied to the record as stored now (inside the cross-tab lock), never to a cached copy.
@@ -876,6 +918,10 @@ export class LocalBackend implements TaskBackend {
 
   async setPolicy(): Promise<PolicyOutcome> {
     return { ok: false, code: 'UNSUPPORTED_HOST', message: 'automatic settling needs the Host service', policy: this.state.getSnapshot().policy }
+  }
+
+  async groupCommand(): Promise<GroupOutcome> {
+    return { ok: false, code: 'UNSUPPORTED_HOST', message: 'thread groups need the Host service', groups: NO_GROUPS }
   }
 
   async listTransitions() { return [] }

@@ -1,5 +1,5 @@
 // Declaration of the @deepseek-ai/dsh-client-ui-primitives surface this plugin
-// uses, copied from the published 0.2.2-rc.1 typings. The module is in the
+// uses, copied from the published 0.3.0-rc.1 typings. The module is in the
 // browser platform module table: the running page supplies the shared copy
 // (and its stylesheet), so the plugin bundle never includes it.
 declare module '@deepseek-ai/dsh-client-ui-primitives' {
@@ -114,6 +114,7 @@ declare module '@deepseek-ai/dsh-client-ui-primitives' {
   export const IconFlatListOutlineRegular: Icon
   export const IconFolderCloseRegular: Icon
   export const IconFolderOpenRegular: Icon
+  export const IconLayersOutlineRegular: Icon
   export const IconNewChatOutlineRegular: Icon
   export const IconPinFillRegular: Icon
   export const IconPinOutlineRegular: Icon

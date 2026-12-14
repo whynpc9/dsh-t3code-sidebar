@@ -13,7 +13,8 @@ import {
   EMPTY_ACTIVITY, PLACEMENTS, known, unknown,
   type NativeState, type PendingSignal, type Placement, type TaskFacts, type TaskRecord, type TimePolicy,
 } from '../domain/types.ts'
-import type { CommandAction, TaskView } from '../contracts/schema.ts'
+import type { CommandAction, TaskView, ThreadGroup } from '../contracts/schema.ts'
+import { mostUrgentStatus } from '../domain/groups.ts'
 import type { Key } from './locales.ts'
 
 /** Structural view of `SessionSummary` (api-session-controller 0.2.2-rc.1). */
@@ -199,7 +200,21 @@ export type SectionKey = Placement | 'archived'
 
 export interface Section {
   readonly key: SectionKey
+  /** Every row of the section in display order: its groups' rows first, then the ungrouped rows. */
   readonly rows: readonly Row[]
+  /** Thread groups with rows in this section, in group creation order (empty unless groups are on). */
+  readonly groups: readonly GroupBlock[]
+  /** Rows outside every group, in the section's own order. */
+  readonly loose: readonly Row[]
+}
+
+/** One thread group's heading within one status section. */
+export interface GroupBlock {
+  readonly group: ThreadGroup
+  /** The group's rows in this section, in join order (the first session lists first). */
+  readonly rows: readonly Row[]
+  /** Most urgent status among those rows: what a collapsed heading shows in place of its count. */
+  readonly status: RowStatus | null
 }
 
 const byRecency = (left: Row, right: Row): number =>
@@ -211,19 +226,37 @@ export interface StatusSectionOptions {
    * default) they stay in Active, sorted with it.
    */
   readonly workingSection?: boolean
+  /**
+   * Thread groups (beta) to lay out, in creation order; omitted or empty when
+   * the feature is off. Archived rows are never grouped.
+   */
+  readonly groups?: readonly ThreadGroup[]
 }
+
+/** The group a row belongs to, if that group is in the catalog. */
+export function groupOf(row: Pick<Row, 'record'>, groups: ReadonlyMap<string, ThreadGroup>): ThreadGroup | null {
+  const id = row.record?.group?.id
+  return id == null ? null : groups.get(id) ?? null
+}
+
+const byJoinOrder = (left: Row, right: Row): number =>
+  ((left.record?.group?.joinedAt ?? 0) - (right.record?.group?.joinedAt ?? 0))
+  || (left.sessionId < right.sessionId ? -1 : left.sessionId > right.sessionId ? 1 : 0)
 
 /**
  * Status sections in display order, each sorted by its own rule. Empty
  * sections are omitted: the sidebar shows only sections that hold a row.
  */
 export function statusSections(rows: readonly Row[], filter: ArchivedFilter, options: StatusSectionOptions = {}): Section[] {
-  const { workingSection = false } = options
+  const { workingSection = false, groups = [] } = options
+  const catalog = new Map(groups.map(group => [group.id, group]))
+  const order = new Map(groups.map((group, index) => [group.id, index]))
   const buckets = new Map<SectionKey, Row[]>([...PLACEMENTS, 'archived' as const].map(key => [key, []]))
   for (const row of rows) {
     if (!visibleUnder(row, filter)) continue
     let key: SectionKey | null = row.native.archived ? 'archived' : row.placement
-    if (key === 'working' && !workingSection) key = 'active'
+    // A grouped session stays with its group in Active while it works.
+    if (key === 'working' && (!workingSection || groupOf(row, catalog) !== null)) key = 'active'
     if (key !== null) buckets.get(key)!.push(row)
   }
   const sections: Section[] = []
@@ -232,10 +265,25 @@ export function statusSections(rows: readonly Row[], filter: ArchivedFilter, opt
     // The current blank "New session" row leads its section, as in the native list.
     const sorted = [...buckets.get(placement)!].sort((left, right) =>
       (left.blank !== right.blank ? (left.blank ? -1 : 1) : 0) || compare(left.sort, right.sort))
-    if (sorted.length > 0) sections.push({ key: placement, rows: sorted })
+    if (sorted.length === 0) continue
+    const members = new Map<string, Row[]>()
+    const loose: Row[] = []
+    for (const row of sorted) {
+      const group = groupOf(row, catalog)
+      if (group === null) { loose.push(row); continue }
+      if (!members.has(group.id)) members.set(group.id, [])
+      members.get(group.id)!.push(row)
+    }
+    // Groups list above ungrouped rows, in creation order, so a group stays in place while its sessions run.
+    const blocks: GroupBlock[] = [...members].sort(([left], [right]) => order.get(left)! - order.get(right)!)
+      .map(([id, groupRows]) => {
+        const ordered = groupRows.sort(byJoinOrder)
+        return { group: catalog.get(id)!, rows: ordered, status: mostUrgentStatus(ordered.map(row => row.status)) }
+      })
+    sections.push({ key: placement, rows: [...blocks.flatMap(block => block.rows), ...loose], groups: blocks, loose })
   }
   const archived = [...buckets.get('archived')!].sort(byRecency)
-  if (archived.length > 0) sections.push({ key: 'archived', rows: archived })
+  if (archived.length > 0) sections.push({ key: 'archived', rows: archived, groups: [], loose: archived })
   return sections
 }
 

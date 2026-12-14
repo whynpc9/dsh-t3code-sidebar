@@ -36,6 +36,13 @@ const KEYBINDINGS = JSON.stringify({
 async function openPage() {
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 } })
   await context.addInitScript((value) => { try { localStorage.setItem('dsh.keybindings.v1', value) } catch {} }, KEYBINDINGS)
+  // The Working section is off by default (0.1.0); A03 snoozes a session while it shows there.
+  await context.addInitScript(() => {
+    try {
+      const key = 't3-sidebar:v1:prefs'
+      localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key) ?? '{}'), workingSection: true }))
+    } catch {}
+  })
   const page = await context.newPage()
   page.on('pageerror', e => errors.push(e.message))
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text().slice(0, 300)) })

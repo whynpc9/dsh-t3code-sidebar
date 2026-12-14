@@ -271,10 +271,16 @@ describe('preferences', () => {
       collapsed: { 'tasks:settled': false, 'projects:p:w1': true, 'status:active': true }, lastSeen: { a: 3, b: 'x' },
     })
     expect(migrated).toEqual({
-      groupBy: 'workspace', archivedFilter: 'default', workingSection: false, offPeakSnooze: true, historySearch: false,
+      groupBy: 'workspace', archivedFilter: 'default', workingSection: false, offPeakSnooze: true, historySearch: false, threadGroups: false,
       collapsed: { 'status:settled': false, 'status:active': true }, lastSeen: { a: 3 },
     })
     expect(migratePrefs({ view: 'tasks' }).groupBy).toBe('status')
+  })
+
+  it('keeps the thread-groups switch and its heading collapse keys', () => {
+    const migrated = migratePrefs({ threadGroups: true, collapsed: { 'thread-group:settled:g-1': false, 'other:x': true } })
+    expect(migrated.threadGroups).toBe(true)
+    expect(migrated.collapsed).toEqual({ 'thread-group:settled:g-1': false })
   })
 
   it('keeps current values and rejects unknown ones', () => {
@@ -383,5 +389,75 @@ describe('taskLine', () => {
     expect(lineFor('off-peak')).toEqual(['status.snoozedUntilOffPeak'])
     expect(lineFor()).toEqual(['status.snoozedUntil'])
     expect(lineFor('off-peak', { scheduleId: 'schedule-1' })).toEqual(['status.resumesAt'])
+  })
+})
+
+describe('thread groups in status sections', () => {
+  const view = (sessionId: string, group: { id: string; joinedAt: number } | null, patch: Partial<TaskView['record']> = {}): TaskView => ({
+    sessionId, record: { ...emptyRecord(sessionId, 0), revision: 1, group, ...patch }, activity: [], autoSettleDeadline: null, autoSettleSkip: null,
+  })
+  const groups = [
+    { id: 'g-old', name: 'Old', createdAt: NOW - 10_000 },
+    { id: 'g-new', name: 'New', createdAt: NOW - 1000 },
+  ]
+  const grouped = () => {
+    const base = inputs()
+    const sessions = ['e', 'f', 'g', 'h'].map(id => session(id, { updatedAt: NOW - 100 }))
+    return buildRows({
+      ...base,
+      sessions: { ...base.sessions, ids: [...base.sessions.ids, ...sessions.map(row => row.id)], byId: { ...base.sessions.byId, ...Object.fromEntries(sessions.map(row => [row.id, row])) } },
+      tasks: new Map([
+        ...base.tasks,
+        // Joined g-new first but listed after it: rows follow join order, not activity.
+        ['e', view('e', { id: 'g-new', joinedAt: NOW - 500 })],
+        ['f', view('f', { id: 'g-new', joinedAt: NOW - 900 })],
+        ['g', view('g', { id: 'g-old', joinedAt: NOW - 100 })],
+        // A group missing from the catalog lists the row as ungrouped.
+        ['h', view('h', { id: 'g-gone', joinedAt: NOW })],
+      ]),
+    })
+  }
+
+  it('lists groups above ungrouped rows, in creation order, with rows in join order', () => {
+    const active = statusSections(grouped(), 'default', { groups }).find(section => section.key === 'active')!
+    expect(active.groups.map(block => [block.group.id, ids(block.rows)])).toEqual([['g-old', ['g']], ['g-new', ['f', 'e']]])
+    expect(ids(active.loose)).toEqual(expect.arrayContaining(['a', 'b', 'h']))
+    expect(ids(active.rows).slice(0, 3)).toEqual(['g', 'f', 'e'])
+    expect(active.rows).toHaveLength(active.loose.length + 3)
+  })
+
+  it('changes nothing while the feature is off', () => {
+    const rows = grouped()
+    for (const section of statusSections(rows, 'default')) {
+      expect(section.groups).toEqual([])
+      expect(ids(section.loose)).toEqual(ids(section.rows))
+    }
+  })
+
+  it('keeps a working grouped session with its group in Active, even with the Working section on', () => {
+    const base = inputs()
+    const rows = buildRows({ ...base, tasks: new Map([...base.tasks, ['b', view('b', { id: 'g-old', joinedAt: NOW })]]) })
+    const sections = statusSections(rows, 'default', { workingSection: true, groups })
+    expect(sections.find(section => section.key === 'working')).toBeUndefined()
+    const block = sections.find(section => section.key === 'active')!.groups[0]!
+    expect(block).toMatchObject({ group: { id: 'g-old' }, status: 'running' })
+    expect(ids(block.rows)).toEqual(['b'])
+  })
+
+  it('gives a group a heading in each section it has sessions in, and never groups archived rows', () => {
+    const base = inputs()
+    const rows = buildRows({
+      ...base,
+      workspaces: { ...base.workspaces, archivedSessionIds: ['a'] },
+      tasks: new Map([
+        ['a', view('a', { id: 'g-old', joinedAt: NOW })],
+        ['c', { ...base.tasks.get('c')!, record: { ...base.tasks.get('c')!.record, group: { id: 'g-old', joinedAt: NOW } } }],
+        ['d', view('d', { id: 'g-old', joinedAt: NOW })],
+      ]),
+    })
+    const sections = statusSections(rows, 'show', { groups })
+    const headings = sections.filter(section => section.groups.length > 0).map(section => section.key)
+    expect(headings).toEqual(['pinned', 'snoozed'])
+    expect(sections.find(section => section.key === 'archived')).toMatchObject({ groups: [], rows: [expect.objectContaining({ sessionId: 'a' })] })
   })
 })
