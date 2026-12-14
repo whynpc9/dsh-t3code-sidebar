@@ -155,6 +155,8 @@ export interface TaskRecord {
    * it no longer hold the session under the keep-unacknowledged protections.
    */
   readonly resultAcknowledgedSeq: number | null
+  /** Thread group (beta) the session joined, and when; absent or null when ungrouped. */
+  readonly group?: { readonly id: string; readonly joinedAt: number } | null
   /** Most recent accepted command ids → resulting revision (idempotent retries). */
   readonly receipts: readonly { readonly commandId: string; readonly revision: number; readonly digest: string }[]
 }

@@ -19,9 +19,9 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
 import {
-  CommandInputSchema, HistorySearchInputSchema, PolicyInputSchema, PreviewInputSchema, PROTOCOL_VERSION, TaskRecordSchema, TimePolicySchema,
+  CommandInputSchema, GroupCommandInputSchema, HistorySearchInputSchema, PolicyInputSchema, PreviewInputSchema, PROTOCOL_VERSION, TaskRecordSchema, TimePolicySchema,
   TransitionSchema,
-  type Capabilities, type CommandInput, type CommandResult, type FollowEvent, type HeldResult, type HistorySearchResult, type PolicyPreview,
+  type Capabilities, type CommandInput, type CommandResult, type FollowEvent, type GroupCatalog, type GroupCommandResult, type HeldResult, type HistorySearchResult, type PolicyPreview,
   type PolicyResult,
   type Snapshot, type TaskView, type TransitionEntry,
 } from '../contracts/schema.ts'
@@ -32,6 +32,7 @@ import {
   setPolicyOverride, settle, snooze,
   type FoldableEvent, type TaskErrorCode, type Transition,
 } from '../domain/commands.ts'
+import { groupSnoozeUntil, joinGroup, leaveGroup, listedGroupIds, listedGroupNamed, type GroupMember } from '../domain/groups.ts'
 import { effectivePolicy, graceSince, heldResult, isStricter, stricterWorkspaces } from '../domain/policy.ts'
 import {
   DAY_MS, DEFAULT_AUTO_SETTLE_DAYS, EMPTY_ACTIVITY, MAX_AUTO_SETTLE_DAYS, emptyRecord, known, unknown,
@@ -71,6 +72,10 @@ const GlobalSchema = z.object({
   membership: z.record(z.string(), z.string()).default({}),
   /** Per-session grace start after its membership moved it under another rule. */
   sessionEligibleSince: z.record(z.string(), z.number()).default({}),
+  /** Thread groups (beta) by id; members name their group in their task record. */
+  groups: z.record(z.string(), z.object({ name: z.string(), createdAt: z.number() })).default({}),
+  /** Bumped on every catalog change, so Clients adopt catalogs in order. */
+  groupsRevision: z.number().int().nonnegative().default(0),
 })
 type GlobalState = z.infer<typeof GlobalSchema>
 
@@ -88,6 +93,8 @@ const NOT_INSTALLED: GlobalState = {
   workspaceEligibleSince: {},
   membership: {},
   sessionEligibleSince: {},
+  groups: {},
+  groupsRevision: 0,
 }
 
 export const TASK_DOMAIN = defineDomain({
@@ -205,7 +212,7 @@ export class T3SidebarService extends TypertRemoteService {
   private disposed = false
   /** Created by the first history search; nothing is indexed before. */
   private history: HistoryIndex | undefined
-  private capabilities: Capabilities = { hostActivity: false, sessionEvents: false, hostPending: false, hostSchedule: false }
+  private capabilities: Capabilities = { hostActivity: false, sessionEvents: false, hostPending: false, hostSchedule: false, threadGroups: false }
   private markReady: () => void = () => {}
   /**
    * Settles once storage is open and the startup catch-up has run, including
@@ -230,6 +237,7 @@ export class T3SidebarService extends TypertRemoteService {
       sessionEvents: true,
       hostPending: false,
       hostSchedule: false,
+      threadGroups: true,
     }
     this.ctx.on('session/event', (session: HostSession, event: HostSessionEvent) => {
       this.onSessionEvent(session, event)
@@ -295,6 +303,43 @@ export class T3SidebarService extends TypertRemoteService {
     }
     const digest = await commandDigest(parsed.data.action)
     return await this.queue.run(() => this.applyCommand(parsed.data, digest, owner))
+  }
+
+  /** Rename a thread group, or ungroup it: every member leaves and the group is removed. */
+  @Remote('groupCommand')
+  async groupCommand(t3GroupCommandInput: unknown): Promise<GroupCommandResult> {
+    const parsed = GroupCommandInputSchema.safeParse(t3GroupCommandInput)
+    if (!parsed.success) return { ok: false, code: 'PROTOCOL_MISMATCH', message: parsed.error.message, groups: this.groupCatalog() }
+    if (parsed.data.protocolVersion !== PROTOCOL_VERSION) {
+      return { ok: false, code: 'PROTOCOL_MISMATCH', message: `protocol ${parsed.data.protocolVersion} unsupported`, groups: this.groupCatalog() }
+    }
+    const { groupId, action } = parsed.data
+    return await this.queue.run(async () => {
+      const domain = this.requireDomain()
+      const global = domain.global.get()
+      const group = global.groups[groupId]
+      if (group === undefined) {
+        // Ungrouping twice (a retry after a lost reply) finds nothing left to do.
+        return action.kind === 'ungroup'
+          ? { ok: true, groups: this.groupCatalog() }
+          : { ok: false, code: 'NOT_FOUND', message: 'unknown group', groups: this.groupCatalog() }
+      }
+      try {
+        if (action.kind === 'rename') {
+          await this.writeGroups({ ...global.groups, [groupId]: { ...group, name: action.name } })
+          return { ok: true, groups: this.groupCatalog() }
+        }
+        for (const [, record] of [...domain.table('tasks').entries()]) {
+          if (record.group?.id !== groupId) continue
+          await this.commit(leaveGroup(record), record, 'manual:ungroup', null)
+        }
+        const { [groupId]: _removed, ...rest } = domain.global.get().groups
+        await this.writeGroups(rest)
+        return { ok: true, groups: this.groupCatalog() }
+      } catch (error) {
+        return { ok: false, code: 'STORAGE_UNAVAILABLE', message: String(error), groups: this.groupCatalog() }
+      }
+    })
   }
 
   @Remote('setPolicy')
@@ -459,12 +504,23 @@ export class T3SidebarService extends TypertRemoteService {
     const activity = await this.queryActivity(input.sessionId)
     const facts = this.factsOf(current, activity, input.observedPending, await this.queryDurablePending(input.sessionId))
     let transition: Transition
+    /** A group this command creates; stored before the record that names it. */
+    let createdGroup: { readonly id: string; readonly name: string } | null = null
     switch (input.action.kind) {
       case 'snooze': transition = snooze(current, facts, native, input.action.until, now, input.action.origin); break
       case 'settle': transition = settle(current, facts, native, now); break
       case 'reopen': transition = reopen(current, now); break
       case 'policy-override': transition = setPolicyOverride(current, input.action.override, now); break
       case 'acknowledge-result': transition = acknowledgeResult(current, input.action.turnEndSeq); break
+      case 'join-group': {
+        if (native.archived) { transition = { ok: false, code: 'ARCHIVED', message: 'archived sessions cannot join a group' }; break }
+        const target = this.resolveGroup(input.action.group, input.commandId, input.sessionId)
+        if (target === null) { transition = { ok: false, code: 'NOT_FOUND', message: 'unknown group' }; break }
+        if (target.created) createdGroup = { id: target.id, name: target.name }
+        transition = { ok: true, record: this.joinWithGroup(current, facts, native, target.id, now) }
+        break
+      }
+      case 'leave-group': transition = { ok: true, record: leaveGroup(current) }; break
     }
     if (transition.ok && resume !== undefined && input.action.kind === 'snooze') {
       transition = resumeRefusal(facts, input.action.origin) ?? transition
@@ -500,7 +556,11 @@ export class T3SidebarService extends TypertRemoteService {
         .slice(-RECEIPTS_PER_RECORD),
     }
     try {
+      if (createdGroup !== null) {
+        await this.writeGroups({ ...domain.global.get().groups, [createdGroup.id]: { name: createdGroup.name, createdAt: now } })
+      }
       await this.commit(record, current, `manual:${input.action.kind}`, null)
+      if (current.group != null && current.group.id !== record.group?.id) await this.pruneGroup(current.group.id).catch(() => undefined)
     } catch (error) {
       // Nothing was committed: the message must not be sent either.
       if (scheduleId !== null) this.cancelResume(scheduleId)
@@ -550,6 +610,81 @@ export class T3SidebarService extends TypertRemoteService {
       const kept = record.disposition.kind === 'snoozed' && record.disposition.resume?.scheduleId === resume.scheduleId
       if (!kept) this.cancelResume(resume.scheduleId)
     }
+  }
+
+  // ── Thread groups (beta) ───────────────────────────────────────────────────
+
+  /** The catalog Clients see: every group, in creation order. */
+  private groupCatalog(): GroupCatalog {
+    const global = this.requireDomain().global.get()
+    const items = Object.entries(global.groups)
+      .map(([id, group]) => ({ id, name: group.name, createdAt: group.createdAt }))
+      .sort((left, right) => (left.createdAt - right.createdAt) || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+    return { revision: global.groupsRevision, items }
+  }
+
+  /** Replace the catalog (one revision) and publish it. */
+  private async writeGroups(groups: GlobalState['groups']): Promise<void> {
+    const domain = this.requireDomain()
+    const global = domain.global.get()
+    await domain.global.set({ ...global, groups, groupsRevision: global.groupsRevision + 1, dataRevision: global.dataRevision + 1 })
+    this.publish([], null, this.groupCatalog())
+  }
+
+  /** Drop a group no session names any more (it can never be listed again). */
+  private async pruneGroup(groupId: string): Promise<void> {
+    const domain = this.requireDomain()
+    for (const [, record] of domain.table('tasks').entries()) if (record.group?.id === groupId) return
+    const groups = domain.global.get().groups
+    if (groups[groupId] === undefined) return
+    const { [groupId]: _removed, ...rest } = groups
+    await this.writeGroups(rest)
+  }
+
+  /** Every stored member of `groupId` except `sessionId`, with its native state. */
+  private groupMembers(groupId: string | null, exceptSessionId: string): GroupMember[] {
+    const members: GroupMember[] = []
+    for (const [, record] of this.requireDomain().table('tasks').entries()) {
+      if (record.sessionId === exceptSessionId || record.group == null) continue
+      if (groupId !== null && record.group.id !== groupId) continue
+      members.push({ record, native: this.nativeOf(record.sessionId) })
+    }
+    return members
+  }
+
+  /**
+   * The group a join names: an existing one, the listed group a new name
+   * matches, or a new group whose id derives from the command id (so a
+   * retried command creates it once).
+   */
+  private resolveGroup(
+    target: Extract<CommandInput['action'], { kind: 'join-group' }>['group'], commandId: string, sessionId: string,
+  ): { readonly id: string; readonly name: string; readonly created: boolean } | null {
+    const groups = this.requireDomain().global.get().groups
+    if (target.kind === 'existing') {
+      const group = groups[target.id]
+      return group === undefined ? null : { id: target.id, name: group.name, created: false }
+    }
+    const items = Object.entries(groups).map(([id, group]) => ({ id, ...group }))
+    const listed = listedGroupIds(this.groupMembers(null, sessionId))
+    const match = listedGroupNamed(target.name, items, listed)
+    if (match !== null) return { id: match.id, name: match.name, created: false }
+    return { id: `g-${commandId}`, name: target.name, created: true }
+  }
+
+  /**
+   * Join, and follow the "snoozed groups" rule: a session that joins a group
+   * whose open sessions are all snoozed is snoozed with them until the latest
+   * wake time, unless it waits on the user (or its pending state is unknown),
+   * is pinned, or is already parked.
+   */
+  private joinWithGroup(current: TaskRecord, facts: TaskFacts, native: NativeState, groupId: string, now: number): TaskRecord {
+    const joined = joinGroup(current, groupId, now)
+    if (current.group?.id === groupId || joined.disposition.kind !== 'normal') return joined
+    const until = groupSnoozeUntil(this.groupMembers(groupId, current.sessionId), now)
+    if (until === null || !facts.pending.known || facts.pending.value.length > 0) return joined
+    const snoozed = snooze(joined, facts, native, until, now)
+    return snoozed.ok ? { ...snoozed.record, revision: joined.revision } : joined
   }
 
   /** The Harness scheduler, when the Host has one this plugin can drive. */
@@ -1403,6 +1538,7 @@ export class T3SidebarService extends TypertRemoteService {
       capabilities: { ...this.capabilities, hostSchedule: this.scheduleService() !== undefined },
       policy: global.policy,
       tasks: this.allViews(),
+      groups: this.groupCatalog(),
     }
   }
 
@@ -1426,7 +1562,7 @@ export class T3SidebarService extends TypertRemoteService {
     return views
   }
 
-  private publish(tasks: TaskView[], policy: TimePolicy | null): void {
+  private publish(tasks: TaskView[], policy: TimePolicy | null, groups: GroupCatalog | null = null): void {
     this.streamSeq += 1
     const global = this.requireDomain().global.get()
     const event: FollowEvent = {
@@ -1437,6 +1573,7 @@ export class T3SidebarService extends TypertRemoteService {
       serverNow: Date.now(),
       tasks,
       policy,
+      groups,
     }
     for (const follower of this.followers) follower.push(event)
   }

@@ -6,7 +6,13 @@ Updated 2026-11-18 for `0.1.0` stable (npm `latest` tag). The previous `0.1.0-pr
 
 ## 1. Support matrix
 
-`engines.dsh` declares `>=0.2.2-rc.1 <0.3.0` (intentionally not narrowed further by the maintainer), but only the combinations below have test evidence.
+`0.1.0` declares `engines.dsh` `>=0.2.2-rc.1 <0.3.0`. The unreleased `main` (package version `0.2.0`) declares `>=0.3.0-rc.1 <0.4.0`: Harness 0.3 runs React 19 and Cordis 4.2 and moves the session status table into its own `uiSession.sessionStatus` service, so `0.1.0` does not start its sidebar on 0.3, and `main` does not support 0.2. Only the combinations below have test evidence.
+
+| Runtime | Platform | Tested plugin build | Status | Evidence |
+| --- | --- | --- | --- | --- |
+| `@deepseek-ai/dsh` 0.3.0-rc.1 | Linux Web (WSL2, headless Chromium 1243) | unreleased `main` (0.2.0) | **Verified for the listed scenarios** on 2026-12-14 with the scripted mock model: installation and loading, the main scenario and Host restart (`scenario.mjs`), approvals, Snooze while running, shortcuts, workspace policies and result acknowledgement (`features.mjs`), message history search (`history-search.mjs`), and thread groups (`thread-groups.mjs`) | `tests/e2e/*.mjs` (no separate record yet) |
+
+For `0.1.0`:
 
 | Runtime | Platform | Tested plugin build | Status | Evidence |
 | --- | --- | --- | --- | --- |
@@ -63,7 +69,7 @@ See [README · Installation](../README.md#installation) and [README · Off-peak 
 
 ## 5. Known limitations
 
-- Only Linux Web + dsh 0.2.2-rc.1 is officially supported; macOS Desktop is partially verified (M6 incomplete), and Windows is unverified.
+- Only Linux Web is officially supported (dsh 0.2.2-rc.1 for `0.1.0`, dsh 0.3.0-rc.1 for `main`); macOS Desktop is partially verified (M6 incomplete), and Windows is unverified.
 - Real multi-day automatic Settled transitions are covered only by fake clocks; VoiceOver announcements have not been accepted.
 - Native row-decoration slots, manual drag ordering, and workspace-tree grouping are unavailable (see [Native sidebar design §9](design/native-sidebar-design.md)).
 - ⌘K / ⌘O depend on the request store injected by the native `sidebar.workspaces` registration (public `ctx.slots.entries`). If the host changes that injection shape, the shortcuts silently stop working. Linux Web does not bind these commands by default (the host defaults contain no `web:linux` binding).
@@ -74,3 +80,4 @@ See [README · Installation](../README.md#installation) and [README · Off-peak 
 - **Resume at off-peak** relies on the Harness scheduler, which delivers only while the Host runs. A message whose time passed while the Host was down is delivered after the Host starts again, possibly in a later peak block; the plugin does not re-arm or move it.
 - Resume cancellation is best effort: the Host makes at most three delete attempts in the background. A Host shutdown during those retries can leave a stale scheduled message, so check **Automation tasks** if delivery timing matters. The Harness also adds a short non-waking “schedule changed” notice to the session's context on create and delete.
 - **Message history search** (optional, off by default) keeps an in-memory index in the Host, rebuilt after every Host start (or 30 idle minutes) because nothing is written to disk. The rebuild is bound by the Harness's own cold read of each log: about 70 seconds for 5,000 sessions on Linux Web, with results shown newest first while it runs. Memory is capped at about 180 MB of text (roughly 250,000 messages of a few hundred characters); beyond it the oldest sessions by creation time give way to newer ones (a single session larger than that keeps only its newest messages), and the sidebar says so. Verified on Linux Web with dsh 0.2.2-rc.1 and the scripted mock model, including a 5,000-session profile (`tests/e2e/history-search.mjs`); not verified on Desktop or with real model output. Blocks over 4 MiB are searchable up to that size. A match is a literal substring within one message: no query syntax, fuzzy or pinyin matching, and traditional/simplified folding is per character (no phrase-level or regional variants). Results open the session; the Harness offers plugins no way to scroll to a message (turn navigation is internal to its chat view). A rewrite in the middle of a stored log (not something the Harness itself does) stays findable until the next full re-read, at most 10 minutes; a rewritten or truncated tail is noticed at once.
+- **Thread groups** (beta, optional, off by default, `main` only) need the Host service; groups are stored per Harness profile, not across machines. Not ported from T3 Code: drag and drop, multi-select, forks and subagents joining their parent's group, and agent tools. **New session in group** joins the blank session the Harness shows after **New session** once its first message is sent; a draft left unsent for an hour joins nothing. Verified on Linux Web with dsh 0.3.0-rc.1 only.

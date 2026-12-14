@@ -84,7 +84,8 @@ export function taskView(sessionId: string, revision: number, kind: 'normal' | '
 export function snapshot(epoch: string, streamSeq: number, tasks: TaskView[] = [], policy: TimePolicy = POLICY): Snapshot {
   return {
     protocolVersion: 1, installationId: 'install', epoch, streamSeq, dataRevision: 0, serverNow: Date.now(),
-    capabilities: { hostActivity: true, sessionEvents: true, hostPending: false, hostSchedule: false }, policy, tasks,
+    capabilities: { hostActivity: true, sessionEvents: true, hostPending: false, hostSchedule: false, threadGroups: true }, policy, tasks,
+    groups: { revision: 0, items: [] },
   }
 }
 
@@ -92,7 +93,7 @@ export const baseline = (epoch: string, streamSeq: number, tasks: TaskView[] = [
   ({ kind: 'baseline', snapshot: snapshot(epoch, streamSeq, tasks, policy) })
 
 export const delta = (epoch: string, streamSeq: number, tasks: TaskView[] = [], policy: TimePolicy | null = null): FollowEvent =>
-  ({ kind: 'delta', epoch, streamSeq, dataRevision: 0, serverNow: Date.now(), tasks, policy })
+  ({ kind: 'delta', epoch, streamSeq, dataRevision: 0, serverNow: Date.now(), tasks, policy, groups: null })
 
 /** A T3Remote whose every call is recorded and answered by the test. */
 export class FakeRemote implements T3Remote {

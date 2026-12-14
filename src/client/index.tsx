@@ -11,12 +11,12 @@
  */
 import './styles.css'
 import type { Context } from '@deepseek-ai/cordis'
-import { HISTORY_SEARCH_LIMIT_MAX, type CommandAction } from '../contracts/schema.ts'
+import { HISTORY_SEARCH_LIMIT_MAX, type CommandAction, type GroupCommandAction } from '../contracts/schema.ts'
 import { snoozePresets } from '../domain/time.ts'
 import { known, type NativeState, type TaskFacts } from '../domain/types.ts'
 import {
   ConnectAbortedError, connectHostBackend, forbiddenBackendState, HostConnectError, initialBackendState, LocalBackend,
-  type BackendState, type CommandOutcome, type HostFailure, type RecoveryNotice, type TaskBackend,
+  type BackendState, type CommandOutcome, type GroupOutcome, type HostFailure, type RecoveryNotice, type TaskBackend,
 } from './backend.ts'
 import { clockLabel } from './components/Rows.tsx'
 import { SettingsPage } from './components/SettingsPage.tsx'
@@ -37,6 +37,11 @@ const SLOT_PRIORITY = -10
 const PREFS_KEY = 't3-sidebar:v1:prefs'
 /** npm package name: keys this plugin's page under Plugins. */
 const PACKAGE_NAME = 'dsh-t3code-sidebar'
+/** A "New session in group" that is not sent within this long joins nothing. */
+const PENDING_JOIN_MS = 60 * 60_000
+/** Attempts to add a just-sent session to its group while the Host learns about it. */
+const JOIN_ATTEMPTS = 6
+const JOIN_RETRY_MS = 1000
 /** Backoff for reconnecting to the Host after a transient connection failure. */
 const connectRetryDelay = (attempt: number): number => Math.min(30_000, 1000 * 2 ** attempt)
 
@@ -107,7 +112,8 @@ function rebind<T>(source: Readable<T>): Readable<T> {
 }
 
 const EMPTY_STATUS: StatusSnapshot = new Map()
-const emptyStatus: Readable<StatusSnapshot> = { getSnapshot: () => EMPTY_STATUS, subscribe: () => () => {} }
+/** Session status table (running, pending, unread), provided by `@deepseek-ai/dsh-client-ui-session-status`. */
+const STATUS_SERVICE = 'uiSession.sessionStatus'
 const noMenu: Readable<MenuTarget | null> = { getSnapshot: () => null, subscribe: () => () => {} }
 
 /** A store that forwards to whichever source is current (the slot watch lives in an effect). */
@@ -129,8 +135,14 @@ export function apply(rawCtx: Context): void {
   const bound = ctx.locale.bind(NS)
   const t = (key: Key, params?: Record<string, unknown>) => bound(key, params)
 
-  const uiSession = optional<{ sessionStatus: Readable<StatusSnapshot> }>(ctx, 'uiSession')
-  const status = uiSession === undefined ? emptyStatus : rebind(uiSession.sessionStatus)
+  // The status table is its own optional service (`ui-session-status`): follow
+  // it while it is mounted and read an empty table otherwise.
+  const statusRelay = relay<StatusSnapshot>(EMPTY_STATUS)
+  const status = statusRelay.readable
+  ctx.inject([STATUS_SERVICE], (scoped) => {
+    const source = optional<Readable<StatusSnapshot>>(scoped, STATUS_SERVICE)
+    if (source !== undefined) scoped.effect(() => statusRelay.attach(rebind(source)), 't3Sidebar: session status')
+  })
   const sessionsList = rebind(ctx.sessions.list)
   const workspacesList = rebind(ctx.workspaces.list)
   const localeSource = rebind(ctx.locale)
@@ -138,6 +150,7 @@ export function apply(rawCtx: Context): void {
   const backendState = createStore<BackendState>(initialBackendState)
   const snoozeRequest = createStore<string | null>(null)
   const resumeRequest = createStore<string | null>(null)
+  const groupRequest = createStore<string | null>(null)
   const notice = createStore<{ text: string; seq: number } | null>(null)
   let noticeSeq = 0
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
@@ -174,7 +187,7 @@ export function apply(rawCtx: Context): void {
     }
   }
 
-  const command = async (sessionId: string, action: CommandAction): Promise<CommandOutcome> => {
+  const command = async (sessionId: string, action: CommandAction, quiet = false): Promise<CommandOutcome> => {
     if (backendState.getSnapshot().failure === 'forbidden') {
       return { ok: false, code: 'FORBIDDEN', message: 'task access denied', task: null }
     }
@@ -183,9 +196,58 @@ export function apply(rawCtx: Context): void {
       return { ok: false, code: 'BASELINE_PENDING', message: 'not connected', task: null }
     }
     const result = await backend.command(sessionId, action, { ...live, observedPending: live.facts.pending.known ? live.facts.pending.value : null })
+    if (!result.ok && !quiet) notify(errorText(result.code))
+    return result
+  }
+
+  const groupCommand = async (groupId: string, action: GroupCommandAction): Promise<GroupOutcome> => {
+    const result: GroupOutcome = backend === null
+      ? { ok: false, code: 'STORAGE_UNAVAILABLE', message: 'task service unavailable', groups: backendState.getSnapshot().groups }
+      : await backend.groupCommand(groupId, action)
     if (!result.ok) notify(errorText(result.code))
     return result
   }
+
+  // ── New session in group ──
+  // The blank session "New session" shows in the main view is the draft. The
+  // Harness reuses a blank draft that is already open instead of creating
+  // another, so the draft may be a session that existed before; a new one wins.
+  // Once its first message is sent (it is no longer blank) it joins the group.
+  // A draft that is discarded, or never sent within an hour, joins nothing.
+  let pendingJoin: { groupId: string; known: ReadonlySet<string>; draftId: string | null; at: number } | null = null
+  const joinWhenSent = async (sessionId: string, groupId: string): Promise<void> => {
+    const action: CommandAction = { kind: 'join-group', group: { kind: 'existing', id: groupId } }
+    for (let attempt = 1; ; attempt++) {
+      const result = await command(sessionId, action, true)
+      // The Host may not know the session for a moment after its first message.
+      if (result.ok || attempt >= JOIN_ATTEMPTS || (result.code !== 'NOT_FOUND' && result.code !== 'BASELINE_PENDING' && result.code !== 'CONFLICT')) {
+        if (!result.ok) notify(errorText(result.code))
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, JOIN_RETRY_MS))
+    }
+  }
+  const checkPendingJoin = (): void => {
+    const pending = pendingJoin
+    if (pending === null) return
+    if (Date.now() - pending.at > PENDING_JOIN_MS) { pendingJoin = null; return }
+    const sessions = ctx.sessions.list.getSnapshot()
+    if (pending.draftId === null) {
+      const shown = sessions.ids.filter((id) => {
+        const session = sessions.byId[id]
+        return session !== undefined && session.blank && session.origin !== 'subagent' && (session.retainedBy?.mainView ?? 0) > 0
+      })
+      const draft = shown.find(id => !pending.known.has(id)) ?? shown[0]
+      if (draft === undefined) return
+      pending.draftId = draft
+    }
+    const draft = sessions.byId[pending.draftId]
+    if (draft === undefined) { pendingJoin = null; return }
+    if (draft.blank) return
+    pendingJoin = null
+    void joinWhenSent(draft.id, pending.groupId)
+  }
+  ctx.effect(() => ctx.sessions.list.subscribe(checkPendingJoin), 't3Sidebar: new session in group')
 
   const errorText = (code: string): string => {
     const key = `error.${code}` as Key
@@ -220,7 +282,7 @@ export function apply(rawCtx: Context): void {
       if (active?.kind === 'session' && active.value['sessionId'] === sessionId && ctx.contextMenus.close !== undefined) ctx.contextMenus.close()
       else ctx.contextMenus.open({ kind: 'session', value: { sessionId, displayTitle } }, point)
     },
-    command,
+    command: (sessionId, action, options) => command(sessionId, action, options?.quiet === true),
     setPolicy: async draft => backend === null
       ? {
           ok: false, code: backendState.getSnapshot().failure === 'forbidden' ? 'FORBIDDEN' : 'STORAGE_UNAVAILABLE',
@@ -228,6 +290,12 @@ export function apply(rawCtx: Context): void {
         }
       : await backend.setPolicy(draft),
     listTransitions: async limit => backend === null ? [] : await backend.listTransitions(limit),
+    groupCommand,
+    startSessionInGroup: (groupId, workspaceId) => {
+      pendingJoin = { groupId, known: new Set(ctx.sessions.list.getSnapshot().ids), draftId: null, at: Date.now() }
+      ctx.uiWorkspace.startSession(workspaceId)
+      checkPendingJoin()
+    },
     previewPolicy: async draft => backend === null ? null : await backend.previewPolicy(draft),
     search: async (query, signal) => {
       if (prefs.getSnapshot().historySearch && backend !== null) {
@@ -259,6 +327,7 @@ export function apply(rawCtx: Context): void {
     notify,
     snoozeRequest,
     resumeRequest,
+    groupRequest,
     notice,
     slotStatus: slotStatus.readable,
     shortcutRequests: shortcutRequests.readable,
@@ -499,6 +568,19 @@ export function apply(rawCtx: Context): void {
       const held = state.kind === 'host' ? heldResultOf(row, state.policy) : null
       if (held !== null) {
         items.push({ id: 'acknowledge', label: t('menu.acknowledge'), disabled, run: run({ kind: 'acknowledge-result', turnEndSeq: held.turnEndSeq }) })
+      }
+      // Thread groups (beta): add, move, or remove; the dialog lists the groups to join.
+      if (prefs.getSnapshot().threadGroups && state.kind === 'host' && state.capabilities.threadGroups) {
+        const groupId = row.record?.group?.id
+        const inGroup = groupId != null && state.groups.items.some(group => group.id === groupId)
+        items.push({
+          id: 'group.join',
+          label: inGroup ? t('menu.moveToGroup') : t('menu.addToGroup'),
+          separatorBefore: true,
+          disabled,
+          run: () => { if (backendState.getSnapshot().status === 'ready') groupRequest.set(sessionId) },
+        })
+        if (inGroup) items.push({ id: 'group.leave', label: t('menu.removeFromGroup'), disabled, run: run({ kind: 'leave-group' }) })
       }
       const overridden = row.record?.policyOverride === 'disabled'
       if (state.kind === 'host' && (overridden || autoSettleApplies(row, state.policy))) {

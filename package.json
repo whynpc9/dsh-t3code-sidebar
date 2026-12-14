@@ -1,6 +1,6 @@
 {
   "name": "dsh-t3code-sidebar",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "T3 Code style task sidebar for DeepSeek Harness, composed like the native Workspaces browser: group sessions by status (Pinned / Active / Working / Snoozed / Settled), by workspace, or in one list.",
   "license": "MIT",
   "repository": {
@@ -39,7 +39,7 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.3.0"
+    "dsh": ">=0.3.0-rc.1 <0.4.0"
   },
   "dsh": {
     "bundle": {
@@ -56,6 +56,7 @@
         "@deepseek-ai/dsh-client-ui-context-menu",
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-session-status",
         "@deepseek-ai/dsh-client-ui-sidebar",
         "@deepseek-ai/dsh-client-ui-workspace"
       ]
@@ -72,21 +73,21 @@
     "prepublishOnly": "pnpm run verify"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
-    "@deepseek-ai/dsh-storage-domain": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.1"
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.1"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
-    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.1",
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.1",
     "@types/node": "^24.0.0",
-    "@types/react": "^18.3.12",
-    "@types/react-dom": "^18.3.7",
+    "@types/react": "~19.3.3",
+    "@types/react-dom": "~19.3.0",
     "esbuild": "^0.25.0",
     "happy-dom": "^18.0.1",
     "playwright-core": "~1.58.2",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^5.9.0",
     "vitest": "^3.2.0",
     "zod": "4.6.7"

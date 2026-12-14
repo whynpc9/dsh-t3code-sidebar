@@ -1,6 +1,6 @@
 /**
  * Narrow structural views of the Harness Host services this plugin consumes
- * (verified against @deepseek-ai/dsh 0.2.2-rc.1). Keeping them here isolates
+ * (verified against @deepseek-ai/dsh 0.3.0-rc.1). Keeping them here isolates
  * preview-API drift to one adapter file; nothing else imports Harness types.
  */
 

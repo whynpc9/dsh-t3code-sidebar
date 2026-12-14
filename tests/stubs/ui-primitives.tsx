@@ -42,6 +42,7 @@ export const IconEllipsisOutlineRegular = Inert
 export const IconFlatListOutlineRegular = Inert
 export const IconFolderCloseRegular = Inert
 export const IconFolderOpenRegular = Inert
+export const IconLayersOutlineRegular = Inert
 export const IconNewChatOutlineRegular = Inert
 export const IconPinFillRegular = Inert
 export const IconPinOutlineRegular = Inert

@@ -288,6 +288,15 @@ export function SettingsPage({ runtime, view = 'page' }: SettingsPageProps) {
           <Switch checked={prefs.historySearch} label={t('settings.historySearch')}
             onChange={(next) => { runtime.prefs.set({ ...runtime.prefs.getSnapshot(), historySearch: next }) }} />
         </div>
+        <div className="t3sb-settings-row" data-testid="t3-thread-groups-setting">
+          <span className="t3sb-settings-label">
+            <span>{t('settings.threadGroups')}</span>
+            <span className="t3sb-dialog-note">{t('settings.threadGroupsNote')}</span>
+            {!(host && backend.capabilities.threadGroups) && <span className="t3sb-dialog-note">{t('settings.threadGroupsHost')}</span>}
+          </span>
+          <Switch checked={prefs.threadGroups} label={t('settings.threadGroups')}
+            onChange={(next) => { runtime.prefs.set({ ...runtime.prefs.getSnapshot(), threadGroups: next }) }} />
+        </div>
       </section>
       {host && (
         <section>

@@ -8,6 +8,6 @@
   "main": "index.js",
   "exports": { ".": "./index.js", "./package.json": "./package.json" },
   "files": ["index.js", "cordis.patch.yml"],
-  "engines": { "dsh": ">=0.2.2-rc.1 <0.3.0" },
+  "engines": { "dsh": ">=0.3.0-rc.1 <0.4.0" },
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
 }

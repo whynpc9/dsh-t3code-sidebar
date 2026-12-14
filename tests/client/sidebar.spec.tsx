@@ -471,3 +471,42 @@ describe('one-list window (Q02)', () => {
     expect(runtime.open).not.toHaveBeenCalled()
   })
 })
+
+describe('thread groups (beta)', () => {
+  const grouped = (sessionId: string, groupId: string, joinedAt: number) => {
+    const view = taskView(sessionId, 1)
+    return [sessionId, { ...view, record: { ...view.record, group: { id: groupId, joinedAt } } }] as const
+  }
+  const setup = (threadGroups: boolean) => fakeRuntime({
+    sessions: [session('a', { running: true }), session('b'), session('c')],
+    prefs: { threadGroups },
+    backend: {
+      capabilities: { hostActivity: true, sessionEvents: true, hostPending: false, hostSchedule: false, threadGroups: true },
+      groups: { revision: 1, items: [{ id: 'g1', name: 'Launch', createdAt: 0 }] },
+      tasks: new Map([grouped('a', 'g1', 2), grouped('b', 'g1', 1), ['c', taskView('c', 1)]]),
+    },
+  })
+  const headingOf = (view: HTMLElement) => view.querySelector<HTMLElement>('[data-thread-group="g1"] .t3sb-group-row')
+  const groupRowIds = (view: HTMLElement) =>
+    [...view.querySelectorAll('[data-thread-group="g1"] .t3sb-session-row')].map(row => row.getAttribute('data-session-id'))
+
+  it('lists grouped sessions under their heading in join order, and collapses to the most urgent status', () => {
+    const runtime = setup(true)
+    const view = render(runtime)
+    expect(headingOf(view)?.textContent).toContain('Launch')
+    expect(groupRowIds(view)).toEqual(['b', 'a'])
+    // Ungrouped sessions follow the group.
+    const active = [...view.querySelectorAll('[data-section="active"] .t3sb-session-row')].map(row => row.getAttribute('data-session-id'))
+    expect(active).toEqual(['b', 'a', 'c'])
+    act(() => { headingOf(view)!.click() })
+    expect(groupRowIds(view)).toEqual([])
+    expect(runtime.prefs.getSnapshot().collapsed).toEqual({ 'thread-group:active:g1': true })
+    expect(view.querySelector('[data-thread-group="g1"] .t3sb-group-status')?.getAttribute('title')).toBe('group.status(status=status.running)')
+  })
+
+  it('shows no headings while the setting is off', () => {
+    const view = render(setup(false))
+    expect(headingOf(view)).toBeNull()
+    expect(view.querySelectorAll('[data-section="active"] .t3sb-session-row')).toHaveLength(3)
+  })
+})

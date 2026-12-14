@@ -1,5 +1,5 @@
 // Minimal declaration of the @deepseek-ai/dsh-storage-domain surface this
-// plugin uses (0.2.2-rc.1). The running installation supplies the module.
+// plugin uses (0.2.2-rc.1; compatible with 0.3.0-rc.1). The running installation supplies the module.
 declare module '@deepseek-ai/dsh-storage-domain' {
   import type { ZodType } from 'zod'
   export interface DomainTableSpec<V = unknown> { readonly valueSchema: ZodType<V> }

@@ -936,3 +936,93 @@ describe('history search', () => {
     expect(await service.searchHistory(input('private'))).toMatchObject({ ok: true, hits: [{ sessionId: 's1' }] })
   })
 })
+
+describe('thread groups (beta)', () => {
+  const join = (sessionId: string, group: { kind: 'existing'; id: string } | { kind: 'new'; name: string }, expectedRevision = 0, commandId?: string) =>
+    command({ sessionId, expectedRevision, action: { kind: 'join-group', group }, ...(commandId === undefined ? {} : { commandId }) })
+
+  it('creates a group once per command, joins listed groups by name, and publishes the catalog', async () => {
+    const { service } = await boot()
+    expect(service.getSnapshot(1).capabilities.threadGroups).toBe(true)
+    const controller = new AbortController()
+    const iterator = service.follow(1, controller.signal)[Symbol.asyncIterator]()
+    await iterator.next() // baseline
+    const input = join('s1', { kind: 'new', name: 'Launch' }, 0, 'cmd-create-launch')
+    const created = await service.command(input)
+    expect(created).toMatchObject({ ok: true, task: { record: { group: { id: 'g-cmd-create-launch' } } } })
+    expect((await iterator.next()).value).toMatchObject({ kind: 'delta', groups: { revision: 1, items: [{ id: 'g-cmd-create-launch', name: 'Launch' }] } })
+    // A retry replays the receipt and creates nothing.
+    expect(await service.command(input)).toMatchObject({ ok: true, replayed: true })
+    expect(service.getSnapshot(1).groups.items).toHaveLength(1)
+    // Typing a listed group's name joins it.
+    const named = await service.command(join('s2', { kind: 'new', name: '  launch ' }))
+    expect(named).toMatchObject({ ok: true, task: { record: { group: { id: 'g-cmd-create-launch' } } } })
+    expect(service.getSnapshot(1).groups.items).toHaveLength(1)
+    expect(await service.command(join('s2', { kind: 'existing', id: 'nope' }, 1))).toMatchObject({ ok: false, code: 'NOT_FOUND' })
+    controller.abort()
+  })
+
+  it('creates a separate group when the named group has only settled sessions, and drops a group nobody is in', async () => {
+    const { service } = await boot()
+    await service.command(join('s1', { kind: 'new', name: 'Docs' }, 0, 'cmd-docs-1'))
+    await service.command(command({ sessionId: 's1', expectedRevision: 1, action: { kind: 'settle' } }))
+    const second = await service.command(join('s2', { kind: 'new', name: 'Docs' }, 0, 'cmd-docs-2'))
+    expect(second).toMatchObject({ ok: true, task: { record: { group: { id: 'g-cmd-docs-2' } } } })
+    expect(service.getSnapshot(1).groups.items.map(group => group.id)).toEqual(['g-cmd-docs-1', 'g-cmd-docs-2'])
+    // s1 moves to the second group: the first one is now empty and removed.
+    await service.command(join('s1', { kind: 'existing', id: 'g-cmd-docs-2' }, 2))
+    expect(service.getSnapshot(1).groups.items.map(group => group.id)).toEqual(['g-cmd-docs-2'])
+    const left = await service.command(command({ sessionId: 's2', expectedRevision: 1, action: { kind: 'leave-group' } }))
+    expect(left).toMatchObject({ ok: true, task: { record: { group: null } } })
+    expect(service.getSnapshot(1).groups.items.map(group => group.id)).toEqual(['g-cmd-docs-2'])
+  })
+
+  it('snoozes a session that joins a group whose open sessions are all snoozed', async () => {
+    const { service } = await boot()
+    const until = Date.now() + 2 * HOUR
+    await service.command(join('s1', { kind: 'new', name: 'Later' }, 0, 'cmd-later'))
+    await service.command(command({ sessionId: 's1', expectedRevision: 1, action: { kind: 'snooze', until } }))
+    const joined = await service.command(join('s2', { kind: 'existing', id: 'g-cmd-later' }))
+    expect(joined).toMatchObject({ ok: true, task: { record: { revision: 1, group: { id: 'g-cmd-later' }, disposition: { kind: 'snoozed', until } } } })
+  })
+
+  it('keeps a session that waits on the user awake when it joins a snoozed group', async () => {
+    const { service } = await boot()
+    await service.command(join('s1', { kind: 'new', name: 'Later' }, 0, 'cmd-later'))
+    await service.command(command({ sessionId: 's1', expectedRevision: 1, action: { kind: 'snooze', until: Date.now() + HOUR } }))
+    const joined = await service.command({
+      ...join('s2', { kind: 'existing', id: 'g-cmd-later' }),
+      observedPending: [{ source: 'userQuestions', key: 'q1', kind: 'user-question' }],
+    })
+    expect(joined).toMatchObject({ ok: true, task: { record: { disposition: { kind: 'normal' } } } })
+  })
+
+  it('renames a group and ungroups every session in it', async () => {
+    const { service } = await boot()
+    await service.command(join('s1', { kind: 'new', name: 'Draft' }, 0, 'cmd-draft'))
+    await service.command(join('s2', { kind: 'existing', id: 'g-cmd-draft' }))
+    const renamed = await service.groupCommand({ protocolVersion: 1, groupId: 'g-cmd-draft', action: { kind: 'rename', name: 'Final' } })
+    expect(renamed).toMatchObject({ ok: true, groups: { items: [{ id: 'g-cmd-draft', name: 'Final' }] } })
+    expect(await service.groupCommand({ protocolVersion: 1, groupId: 'g-cmd-draft', action: { kind: 'rename', name: '   ' } }))
+      .toMatchObject({ ok: false, code: 'PROTOCOL_MISMATCH' })
+    const ungrouped = await service.groupCommand({ protocolVersion: 1, groupId: 'g-cmd-draft', action: { kind: 'ungroup' } })
+    expect(ungrouped).toMatchObject({ ok: true, groups: { items: [] } })
+    expect(service.getSnapshot(1).tasks.filter(task => task.record.group != null)).toEqual([])
+    // Ungrouping again (a retried request) is not an error; renaming a removed group is.
+    expect(await service.groupCommand({ protocolVersion: 1, groupId: 'g-cmd-draft', action: { kind: 'ungroup' } })).toMatchObject({ ok: true })
+    expect(await service.groupCommand({ protocolVersion: 1, groupId: 'g-cmd-draft', action: { kind: 'rename', name: 'X' } }))
+      .toMatchObject({ ok: false, code: 'NOT_FOUND' })
+  })
+
+  it('refuses to add an archived session and changes nothing when the catalog cannot be saved', async () => {
+    const storage = new MemoryDomainFacility()
+    const { host, service } = await boot(storage)
+    host.registry.archivedSessionIds.push('s2')
+    expect(await service.command(join('s2', { kind: 'new', name: 'X' }))).toMatchObject({ ok: false, code: 'ARCHIVED' })
+    storage.failGlobalWrites = true
+    expect(await service.command(join('s1', { kind: 'new', name: 'X' }))).toMatchObject({ ok: false, code: 'STORAGE_UNAVAILABLE' })
+    storage.failGlobalWrites = false
+    expect(service.getSnapshot(1)).toMatchObject({ groups: { items: [] } })
+    expect(service.getSnapshot(1).tasks.find(task => task.sessionId === 's1')?.record.group ?? null).toBeNull()
+  })
+})

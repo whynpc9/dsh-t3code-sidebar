@@ -43,6 +43,13 @@ export const DispositionSchema = z.discriminatedUnion('kind', [
   }),
 ])
 
+/** Longest thread-group name, after trimming. */
+export const GROUP_NAME_MAX = 80
+export const GroupNameSchema = z.string().trim().min(1).max(GROUP_NAME_MAX)
+
+/** A session's thread-group membership: which group, and when it joined (orders the group's rows). */
+export const GroupMembershipSchema = z.object({ id: z.string(), joinedAt: z.number() })
+
 export const TaskRecordSchema = z.object({
   sessionId: z.string(),
   revision: z.number().int().nonnegative(),
@@ -54,6 +61,8 @@ export const TaskRecordSchema = z.object({
   activity: ActivitySummarySchema,
   /** Absent in records written before result acknowledgement existed. */
   resultAcknowledgedSeq: nullableNumber.default(null),
+  /** Thread group (beta); absent in records written before groups existed. */
+  group: GroupMembershipSchema.nullable().optional(),
   receipts: z.array(z.object({ commandId: z.string(), revision: z.number(), digest: z.string() })).readonly(),
 })
 
@@ -94,7 +103,20 @@ export const CapabilitiesSchema = z.object({
   hostPending: z.boolean(),
   /** Host reaches the Harness schedule service ("Resume at off-peak"); absent from older Hosts. */
   hostSchedule: z.boolean().default(false),
+  /** Host stores thread groups (`groupCommand`, `join-group`); absent from older Hosts. */
+  threadGroups: z.boolean().default(false),
 })
+
+/** One thread group: a name shared by the sessions that joined it. */
+export const ThreadGroupSchema = z.object({ id: z.string(), name: z.string(), createdAt: z.number() })
+
+/** Every thread group, in creation order; `revision` orders catalog updates. */
+export const GroupCatalogSchema = z.object({
+  revision: z.number().int().nonnegative(),
+  items: z.array(ThreadGroupSchema),
+})
+
+export const EMPTY_GROUP_CATALOG = { revision: 0, items: [] } as const
 
 export const SnapshotSchema = z.object({
   protocolVersion: z.number(),
@@ -106,6 +128,8 @@ export const SnapshotSchema = z.object({
   capabilities: CapabilitiesSchema,
   policy: TimePolicySchema,
   tasks: z.array(TaskViewSchema),
+  /** Absent from older Hosts. */
+  groups: GroupCatalogSchema.default({ revision: 0, items: [] }),
 })
 
 export const FollowEventSchema = z.discriminatedUnion('kind', [
@@ -118,6 +142,8 @@ export const FollowEventSchema = z.discriminatedUnion('kind', [
     serverNow: z.number(),
     tasks: z.array(TaskViewSchema),
     policy: TimePolicySchema.nullable(),
+    /** The whole catalog when it changed; null (or absent from older Hosts) otherwise. */
+    groups: GroupCatalogSchema.nullable().default(null),
   }),
 ])
 
@@ -142,6 +168,18 @@ export const CommandActionSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('policy-override'), override: z.enum(['inherit', 'disabled']) }),
   /** Shared "I have seen this result" for the keep-unacknowledged protections (time-policy spec §3). */
   z.strictObject({ kind: z.literal('acknowledge-result'), turnEndSeq: z.number().int().nonnegative() }),
+  /**
+   * Thread groups (beta): join an existing group, or name a new one. A new
+   * name equal to a listed group's name (case-insensitive) joins that group.
+   */
+  z.strictObject({
+    kind: z.literal('join-group'),
+    group: z.discriminatedUnion('kind', [
+      z.strictObject({ kind: z.literal('existing'), id: z.string().min(1).max(200) }),
+      z.strictObject({ kind: z.literal('new'), name: GroupNameSchema }),
+    ]),
+  }),
+  z.strictObject({ kind: z.literal('leave-group') }),
 ])
 
 /**
@@ -160,6 +198,16 @@ export const CommandInputSchema = z.strictObject({
   observedPending: z.array(PendingSignalSchema).nullable(),
 })
 
+/** Group-wide changes: `rename`, or `ungroup` (every member leaves and the group is removed). */
+export const GroupCommandInputSchema = z.strictObject({
+  protocolVersion: z.number(),
+  groupId: z.string().min(1).max(200),
+  action: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('rename'), name: GroupNameSchema }),
+    z.strictObject({ kind: z.literal('ungroup') }),
+  ]),
+})
+
 export const ErrorCodeSchema = z.enum([
   'UNSUPPORTED_HOST', 'FORBIDDEN', 'NOT_FOUND', 'CONFLICT', 'SESSION_ACTIVE', 'PENDING_APPROVAL', 'PINNED',
   'ARCHIVED', 'PENDING_INPUT', 'BASELINE_PENDING', 'INVALID_TIME', 'STORAGE_UNAVAILABLE', 'PROTOCOL_MISMATCH',
@@ -169,6 +217,11 @@ export const ErrorCodeSchema = z.enum([
 export const CommandResultSchema = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(true), task: TaskViewSchema, dataRevision: z.number(), replayed: z.boolean() }),
   z.object({ ok: z.literal(false), code: ErrorCodeSchema, message: z.string(), task: TaskViewSchema.nullable() }),
+])
+
+export const GroupCommandResultSchema = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), groups: GroupCatalogSchema }),
+  z.object({ ok: z.literal(false), code: ErrorCodeSchema, message: z.string(), groups: GroupCatalogSchema }),
 ])
 
 export const PolicyInputSchema = z.strictObject({
@@ -250,6 +303,11 @@ export type PreviewInput = z.infer<typeof PreviewInputSchema>
 export type PolicyPreview = z.infer<typeof PolicyPreviewSchema>
 export type HeldResult = z.infer<typeof HeldResultSchema>
 export type Capabilities = z.infer<typeof CapabilitiesSchema>
+export type ThreadGroup = z.infer<typeof ThreadGroupSchema>
+export type GroupCatalog = z.infer<typeof GroupCatalogSchema>
+export type GroupCommandInput = z.infer<typeof GroupCommandInputSchema>
+export type GroupCommandAction = GroupCommandInput['action']
+export type GroupCommandResult = z.infer<typeof GroupCommandResultSchema>
 
 /** Most history hits one search returns (the Client shows fewer). */
 export const HISTORY_SEARCH_LIMIT_MAX = 200

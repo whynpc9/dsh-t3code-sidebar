@@ -147,7 +147,8 @@ function createEnv(nextApi: () => FakeRemote | null): Env {
   root.provide('sessions', { list: env.sessions, searchResultLimit: 50, search: async () => ({ ok: true, value: { items: [], hasMore: false } }) })
   root.provide('workspaces', { list: env.workspaces, create: async () => {}, rename: async () => {}, delete: async () => {} })
   root.provide('uiWorkspace', { openSession() {}, startSession() {}, unarchiveSession: async () => {}, pickDirectory: async () => null })
-  root.provide('uiSession', { sessionStatus: env.status })
+  // dsh 0.3: the status table is its own service, provided by ui-session-status.
+  root.provide('uiSession.sessionStatus', env.status)
   root.provide('contextMenus', {
     open() {},
     register(contribution: unknown) {
@@ -270,8 +271,9 @@ describe('client lifecycle on a real Cordis context', () => {
       await fiber
       await settle()
       expect(backendOf(env)).toMatchObject({ kind: 'local', failure: 'incompatible' })
-      // The wake effect plus the preview's turn observer.
-      expect(footprint(env)).toMatchObject({ mounted: 0, status: 2, slots: 1 })
+      // The optional status service is followed through one relay subscription,
+      // however many observers (wake effect, preview turn observer) read it.
+      expect(footprint(env)).toMatchObject({ mounted: 0, status: 1, slots: 1 })
       await fiber.dispose()
       await settle()
       expect(footprint(env)).toEqual(EMPTY)
@@ -289,7 +291,7 @@ describe('client lifecycle on a real Cordis context', () => {
     await fiber
     await settle()
     expect(backendOf(env)).toMatchObject({ kind: 'connecting', failure: 'transient' })
-    // Only the wake effect observes status: no preview was started.
+    // One relay subscription follows the status service; no preview was started.
     expect(footprint(env)).toMatchObject({ mounted: 0, status: 1 })
     failing = false
     await vi.advanceTimersByTimeAsync(2_000)

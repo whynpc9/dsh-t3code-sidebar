@@ -1,9 +1,12 @@
 /**
  * Dialogs raised from the sidebar and its menus, on the native Modal: custom
- * Snooze time, "Resume at off-peak", and adding, renaming and removing a workspace.
+ * Snooze time, "Resume at off-peak", adding, renaming and removing a workspace,
+ * and joining or renaming a thread group.
  */
 import { useState, useSyncExternalStore } from 'react'
 import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { GROUP_NAME_MAX } from '../../contracts/schema.ts'
+import { groupNameKey, isOpenMember, listedGroupIds, listedGroupNamed, type GroupMember } from '../../domain/groups.ts'
 import { DEEPSEEK_SCHEDULE, offPeakSnoozeTargets, type OffPeakTarget } from '../../domain/offpeak.ts'
 import { parseLocalDateTime, snoozePresets, validateSnoozeUntil } from '../../domain/time.ts'
 import type { Key } from '../locales.ts'
@@ -235,6 +238,118 @@ export function RemoveWorkspaceDialog({ runtime, workspaceId, title, onClose }: 
       )}>
       <div className="t3sb-dialog-body">
         <p className="t3sb-dialog-note">{t('workspace.removeConfirm', { name: title })}</p>
+        {error !== null && <p className="t3sb-error" role="alert">{error}</p>}
+      </div>
+    </Modal>
+  )
+}
+
+const useSnapshot = <T,>(source: { subscribe(listener: () => void): () => void; getSnapshot(): T }): T =>
+  useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
+
+/**
+ * "Add to group…" / "Move to group…" (thread groups, beta): pick a listed
+ * group, or type a name and create one. A name equal to a listed group's
+ * joins that group; groups whose sessions are all settled are not listed.
+ */
+export function GroupDialog({ runtime, sessionId, onClose }: { runtime: Runtime; sessionId: string; onClose: () => void }) {
+  const t = runtime.t
+  const backend = useSnapshot(runtime.backend)
+  const workspaces = useSnapshot(runtime.workspaces)
+  const [name, setName] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const currentId = backend.tasks.get(sessionId)?.record.group?.id ?? null
+  const archived = new Set(workspaces.archivedSessionIds)
+  const members: GroupMember[] = [...backend.tasks.values()]
+    .filter(view => view.sessionId !== sessionId)
+    .map(view => ({ record: view.record, native: { pinned: false, archived: archived.has(view.sessionId) } }))
+  const listed = listedGroupIds(members)
+  if (currentId !== null) listed.add(currentId)
+  const counts = new Map<string, number>()
+  for (const member of members) {
+    const id = member.record.group?.id
+    if (id != null && isOpenMember(member)) counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  const groups = backend.groups.items.filter(group => listed.has(group.id))
+  const typed = name.trim()
+  const filter = groupNameKey(typed)
+  const shown = filter === '' ? groups : groups.filter(group => groupNameKey(group.name).includes(filter))
+  const match = typed === '' ? null : listedGroupNamed(typed, groups, listed)
+
+  const join = async (target: { kind: 'existing'; id: string } | { kind: 'new'; name: string }) => {
+    if (target.kind === 'existing' && target.id === currentId) { onClose(); return }
+    setBusy(true)
+    const result = await runtime.command(sessionId, { kind: 'join-group', group: target })
+    setBusy(false)
+    if (result.ok) onClose()
+    else setError(errorText(t, result.code))
+  }
+  const submit = () => {
+    if (busy || typed === '') return
+    void join(match !== null ? { kind: 'existing', id: match.id } : { kind: 'new', name: typed })
+  }
+
+  return (
+    <Modal open onClose={onClose} title={currentId === null ? t('group.addTitle') : t('group.moveTitle')}
+      description={t('group.dialogNote')} closeLabel={t('dialog.close')}
+      footer={(
+        <div className="t3sb-dialog-footer">
+          <Button variant="outline" onClick={onClose}>{t('dialog.cancel')}</Button>
+          <Button variant="primary" disabled={busy || typed === ''} onClick={submit} data-testid="t3-group-submit">
+            {match !== null ? t('group.join', { name: match.name }) : t('group.create')}
+          </Button>
+        </div>
+      )}>
+      <div className="t3sb-dialog-body">
+        <Input value={name} aria-label={t('group.name')} placeholder={t('group.name')} autoFocus maxLength={GROUP_NAME_MAX}
+          onChange={(event) => { setName(event.target.value); setError(null) }}
+          onKeyDown={(event) => { if (event.key === 'Enter') submit() }} />
+        <div className="t3sb-group-picker" role="listbox" aria-label={t('group.name')}>
+          {groups.length === 0 && <div className="t3sb-group-picker-empty">{t('group.none')}</div>}
+          {shown.map(group => (
+            <button key={group.id} type="button" role="option" aria-selected={group.id === currentId} disabled={busy}
+              className="t3sb-group-option" data-group-id={group.id}
+              onClick={() => { void join({ kind: 'existing', id: group.id }) }}>
+              <span className="t3sb-group-option-name">{group.name}</span>
+              <span className="t3sb-group-option-meta">
+                {group.id === currentId ? t('group.current') : t('group.members', { n: counts.get(group.id) ?? 0 })}
+              </span>
+            </button>
+          ))}
+        </div>
+        {error !== null && <p className="t3sb-error" role="alert">{error}</p>}
+      </div>
+    </Modal>
+  )
+}
+
+export function RenameGroupDialog({ runtime, groupId, title, onClose }: { runtime: Runtime; groupId: string; title: string; onClose: () => void }) {
+  const t = runtime.t
+  const [name, setName] = useState(title)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const unchanged = name.trim() === '' || name.trim() === title
+  const submit = async () => {
+    if (unchanged || busy) return
+    setBusy(true)
+    const result = await runtime.groupCommand(groupId, { kind: 'rename', name: name.trim() })
+    setBusy(false)
+    if (result.ok) onClose()
+    else setError(errorText(t, result.code))
+  }
+  return (
+    <Modal open onClose={onClose} title={t('group.renameTitle')} closeLabel={t('dialog.close')}
+      footer={(
+        <div className="t3sb-dialog-footer">
+          <Button variant="outline" onClick={onClose}>{t('dialog.cancel')}</Button>
+          <Button variant="primary" disabled={busy || unchanged} onClick={() => { void submit() }}>{t('dialog.save')}</Button>
+        </div>
+      )}>
+      <div className="t3sb-dialog-body">
+        <Input value={name} aria-label={t('group.name')} autoFocus maxLength={GROUP_NAME_MAX}
+          onChange={(event) => { setName(event.target.value); setError(null) }}
+          onKeyDown={(event) => { if (event.key === 'Enter') void submit() }} />
         {error !== null && <p className="t3sb-error" role="alert">{error}</p>}
       </div>
     </Modal>

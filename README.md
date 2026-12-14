@@ -4,7 +4,7 @@ English | [中文](README.zh.md)
 
 A T3 Code-style task sidebar for DeepSeek Harness. It preserves the native Workspaces layout and interactions while organizing sessions by task status, workspace, or one list.
 
-> **v0.1.0 stable**. Linux Web with `@deepseek-ai/dsh` `0.2.2-rc.1` is verified. macOS Desktop is partially verified, with delivery at the original off-peak boundary and a quit stall observed in testing still to investigate. Windows is unverified. See the [support matrix and known limitations](docs/release.md).
+> **v0.1.0 stable** (for `@deepseek-ai/dsh` 0.2.x). The unreleased `main` targets `@deepseek-ai/dsh` `0.3.0-rc.1` and is verified on Linux Web; v0.1.0 was verified on Linux Web with `0.2.2-rc.1`. macOS Desktop is partially verified, with delivery at the original off-peak boundary and a quit stall observed in testing still to investigate. Windows is unverified. See the [support matrix and known limitations](docs/release.md).
 
 ## Features
 
@@ -13,6 +13,7 @@ A T3 Code-style task sidebar for DeepSeek Harness. It preserves the native Works
 - **Off-peak choices**: hide a session with **Until off-peak**, or explicitly choose **Resume at off-peak…** to have the Harness send an editable message into a known-idle session when half-price hours begin. Off-peak actions are on by default.
 - **Task organization**: Snooze, manual settling, result acknowledgement, and automatic settling after 7 days of inactivity by default.
 - **Message history search** (optional, off by default): search also finds text from your messages and the agent's replies in every stored session, with the match highlighted. The Host reads sessions on the first search and keeps the text in memory only.
+- **Thread groups** (beta, optional, off by default): keep sessions with a shared goal under one named heading in the status sections, then rename, ungroup, start a new session in the group, or pin, snooze or settle the whole group at once. Ported from T3 Code's Thread Groups; groups are stored on the Host and shared by your windows.
 - **Flexible policies**: disable automatic settling or set a window of 1–90 days, with workspace overrides and per-session exemptions.
 - **Native experience**: session menus, workspace management, English and Chinese, light and dark themes, and the narrow Harness rail.
 
@@ -37,9 +38,23 @@ See the [release notes](docs/release.md) for upgrades, rollback, local tarball i
 
 - Use **View options** in the sidebar to change grouping and archive filters. On macOS, press `⌘K` to search and `⌘O` to add a workspace.
 - Use a session's **… menu** to snooze, settle, acknowledge a result, or exempt it from automatic settling. Archiving remains a native menu action.
-- Open **Plugins → dsh-t3code-sidebar** to manage the Working section, **Off-peak snooze** and **Search message history**, configure automatic settling and workspace policies, preview their effects, and review recent changes. **View options → Sidebar settings…** in the sidebar opens the same page.
+- With **Thread groups (beta)** on, use a session's **… menu → Add to group…** to create or join a group, and the **…** button on a group heading for whole-group actions. See [thread groups](#thread-groups-beta).
+- Open **Plugins → dsh-t3code-sidebar** to manage the Working section, **Off-peak snooze**, **Search message history** and **Thread groups (beta)**, configure automatic settling and workspace policies, preview their effects, and review recent changes. **View options → Sidebar settings…** in the sidebar opens the same page.
 
 Snoozing and settling only change how sessions are organized in the sidebar. They do not stop tasks, archive sessions, or delete content. **Resume at off-peak…** is the explicit exception: it creates a Harness scheduled task that sends your message. The Host persists task state by default; the browser-only fallback has a more limited lifecycle, described in [known limitations](docs/release.md#5-known-limitations).
+
+### Thread groups (beta)
+
+A port of [T3 Code's Thread Groups](https://github.com/pingdotgg/t3code/blob/main/docs/user/thread-sidebar.md). Turn it on under **Plugins → dsh-t3code-sidebar → Sidebar → Thread groups (beta)**; the choice is stored per browser, and it needs the Host service.
+
+- **Add to group…** in a session's **…** menu lists the groups that still have a session that is neither settled nor archived. Pick one, or type a name: a name that matches a listed group (ignoring case and extra spaces) joins it, any other name creates a group. A grouped session offers **Move to group…** and **Remove from group** instead.
+- In the status layout, each section lists its groups first, oldest group first, then its ungrouped sessions. Sessions under a heading keep the order they joined. A group with sessions in several sections gets a heading in each. A grouped session that is working stays in Active, even with the Working section on.
+- Group headings fold like sections; Snoozed and Settled groups start folded, and a folded heading shows the group's most urgent status (waiting on you → failed → needs a look → running → new result).
+- A heading's **…** menu offers **New session in group** (per workspace when the group spans several; the new session joins once its first message is sent), pin, snooze, wake, settle or reopen for every session under that heading, **Rename group** and **Ungroup**. Ungrouping keeps the sessions where they are.
+- A session that joins a group whose open sessions are all snoozed is snoozed with them, until the latest wake time, unless it is waiting on you.
+- A group nobody is in any more disappears; a group whose sessions are all settled is hidden from the picker, so its name starts a new group.
+
+Not ported: drag and drop, multi-select, forks and subagents joining their parent's group, agent tools that manage groups, and groups across machines. Turning the setting off lists sessions as usual and keeps their groups for later; the workspace and list layouts never show groups.
 
 ### Off-peak snooze and resume
 
