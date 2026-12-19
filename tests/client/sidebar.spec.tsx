@@ -477,12 +477,12 @@ describe('thread groups (beta)', () => {
     const view = taskView(sessionId, 1)
     return [sessionId, { ...view, record: { ...view.record, group: { id: groupId, joinedAt } } }] as const
   }
-  const setup = (threadGroups: boolean) => fakeRuntime({
+  const setup = (threadGroups: boolean, name = 'Launch') => fakeRuntime({
     sessions: [session('a', { running: true }), session('b'), session('c')],
     prefs: { threadGroups },
     backend: {
       capabilities: { hostActivity: true, sessionEvents: true, hostPending: false, hostSchedule: false, threadGroups: true },
-      groups: { revision: 1, items: [{ id: 'g1', name: 'Launch', createdAt: 0 }] },
+      groups: { revision: 1, items: [{ id: 'g1', name, createdAt: 0 }] },
       tasks: new Map([grouped('a', 'g1', 2), grouped('b', 'g1', 1), ['c', taskView('c', 1)]]),
     },
   })
@@ -502,6 +502,25 @@ describe('thread groups (beta)', () => {
     expect(groupRowIds(view)).toEqual([])
     expect(runtime.prefs.getSnapshot().collapsed).toEqual({ 'thread-group:active:g1': true })
     expect(view.querySelector('[data-thread-group="g1"] .t3sb-group-status')?.getAttribute('title')).toBe('group.status(status=status.running)')
+  })
+
+  it('moves the whole group to Pinned with a pinned session, folded as it was, and marks which one is pinned', () => {
+    const runtime = setup(true)
+    const view = render(runtime)
+    act(() => { headingOf(view)!.click() })
+    act(() => { runtime.workspacesStore.set({ ...runtime.workspacesStore.getSnapshot(), pinnedSessionIds: ['a'] }) })
+    expect(view.querySelector('[data-section="active"] [data-thread-group]')).toBeNull()
+    expect(view.querySelector('[data-section="pinned"] [data-thread-group="g1"] .t3sb-group-row')?.getAttribute('aria-expanded')).toBe('false')
+    act(() => { headingOf(view)!.click() })
+    expect(groupRowIds(view)).toEqual(['b', 'a'])
+    const marked = [...view.querySelectorAll('[data-thread-group="g1"] .t3sb-session-row')]
+      .filter(row => row.querySelector('.t3sb-indicator[title="row.pinned"]') !== null).map(row => row.getAttribute('data-session-id'))
+    expect(marked).toEqual(['a'])
+  })
+
+  it('sets the direction of a right-to-left group name', () => {
+    const view = render(setup(true, 'Q1 تقرير المبيعات'))
+    expect(headingOf(view)?.querySelector('.t3sb-title')?.getAttribute('dir')).toBe('rtl')
   })
 
   it('shows no headings while the setting is off', () => {

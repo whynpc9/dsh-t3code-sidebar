@@ -440,6 +440,10 @@ export function GroupRow(props: {
   onCreate?: () => void
   hover?: ReactNode
   copyText?: string
+  /** Show the whole title in a tooltip while it is cut off (headings without a hover card). */
+  fullTitleOnHover?: boolean
+  /** Text direction of a title the user typed, with `fullTitleOnHover`. */
+  titleDirection?: 'ltr' | 'rtl' | undefined
   /** Shown in place of the count while collapsed (a thread group's most urgent status). */
   status?: { readonly state: StateDotState; readonly label: string } | null
   /** Accessible name of the actions button (default: the workspace wording). */
@@ -473,7 +477,13 @@ export function GroupRow(props: {
         <IconTriangleRightFillRegular className={cx('t3sb-arrow', expanded && 't3sb-arrow-open')} />
       </span>
       <span className="t3sb-group-text">
-        <span className="t3sb-title">{props.title}</span>
+        {props.fullTitleOnHover === true
+          ? (
+              <Tooltip label={props.title} side="bottom" delayMs={500} portal onlyWhenClipped disabled={menuOpen}>
+                <span className="t3sb-title" dir={props.titleDirection}>{props.title}</span>
+              </Tooltip>
+            )
+          : <span className="t3sb-title">{props.title}</span>}
         {!expanded && props.status != null && (
           <span className="t3sb-group-status" title={props.status.label}>
             <StateDot state={props.status.state} />

@@ -40,6 +40,7 @@ declare module '@deepseek-ai/dsh-client-ui-primitives' {
     delayMs?: number
     disabled?: boolean
     portal?: boolean
+    onlyWhenClipped?: boolean
     children: ReactElement
   }): JSX.Element
 

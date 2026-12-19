@@ -25,9 +25,34 @@ export function leaveGroup(record: TaskRecord): TaskRecord {
   return next(record, { group: null })
 }
 
+/** A typed or pasted group name as stored: control characters (a tab from a spreadsheet cell) become spaces, ends trimmed. */
+export function cleanGroupName(name: string): string {
+  return name.replace(/\p{Cc}/gu, ' ').trim()
+}
+
 /** Case- and space-insensitive form of a group name ("Typing a listed group's name joins it"). */
 export function groupNameKey(name: string): string {
-  return name.trim().replace(/\s+/g, ' ').toLocaleLowerCase()
+  return cleanGroupName(name).replace(/\s+/g, ' ').toLocaleLowerCase()
+}
+
+const RTL_LETTER = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u
+
+/**
+ * Direction of a group name by the majority of its words (the first word on a
+ * tie), so a cut-off Arabic or Hebrew name keeps its opening words even when
+ * it starts with a Latin one; `dir="auto"` would follow the first letter only.
+ */
+export function groupNameDirection(name: string): 'ltr' | 'rtl' | undefined {
+  let balance = 0
+  let first: 'ltr' | 'rtl' | undefined
+  for (const word of name.split(/\s+/)) {
+    const letter = /\p{L}/u.exec(word)?.[0]
+    if (letter === undefined) continue
+    const direction = RTL_LETTER.test(letter) ? 'rtl' : 'ltr'
+    first ??= direction
+    balance += direction === 'rtl' ? 1 : -1
+  }
+  return balance === 0 ? first : balance > 0 ? 'rtl' : 'ltr'
 }
 
 /** A member that still counts for the group: neither settled nor archived. */

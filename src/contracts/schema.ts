@@ -4,6 +4,7 @@
  * the storage-domain record schema, so the three cannot drift.
  */
 import { z } from 'zod'
+import { cleanGroupName } from '../domain/groups.ts'
 
 export const PROTOCOL_VERSION = 1
 
@@ -43,9 +44,9 @@ export const DispositionSchema = z.discriminatedUnion('kind', [
   }),
 ])
 
-/** Longest thread-group name, after trimming. */
+/** Longest thread-group name, after cleaning (see `cleanGroupName`). */
 export const GROUP_NAME_MAX = 80
-export const GroupNameSchema = z.string().trim().min(1).max(GROUP_NAME_MAX)
+export const GroupNameSchema = z.string().overwrite(cleanGroupName).min(1).max(GROUP_NAME_MAX)
 
 /** A session's thread-group membership: which group, and when it joined (orders the group's rows). */
 export const GroupMembershipSchema = z.object({ id: z.string(), joinedAt: z.number() })

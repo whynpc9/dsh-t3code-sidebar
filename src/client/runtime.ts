@@ -38,7 +38,7 @@ export interface Prefs {
   readonly threadGroups: boolean
   /**
    * Explicit collapse state: `status:<section>`, `workspace:<group key>` or
-   * `thread-group:<section>:<group id>` → collapsed.
+   * `thread-group:<section>:<group id>` → collapsed (Pinned shares Active's key).
    */
   readonly collapsed: Readonly<Record<string, boolean>>
   /** Per-browser read marker: last turn-end seq seen in the main view. */
@@ -56,9 +56,13 @@ export const DEFAULT_PREFS: Prefs = {
   lastSeen: {},
 }
 
-/** Collapse-key prefix of a thread group's heading in one status section. */
+/**
+ * Collapse-key prefix of a thread group's heading in one status section.
+ * Pinned and Active never both list a group, so they share one key: pinning a
+ * member moves the heading without folding or unfolding it.
+ */
 export const THREAD_GROUP_KEY = 'thread-group:'
-export const threadGroupKey = (section: string, groupId: string): string => `${THREAD_GROUP_KEY}${section}:${groupId}`
+export const threadGroupKey = (section: string, groupId: string): string => `${THREAD_GROUP_KEY}${section === 'pinned' ? 'active' : section}:${groupId}`
 
 const GROUP_BY: readonly GroupBy[] = ['status', 'workspace', 'flat']
 const ARCHIVED_FILTERS: readonly ArchivedFilter[] = ['default', 'show', 'only']

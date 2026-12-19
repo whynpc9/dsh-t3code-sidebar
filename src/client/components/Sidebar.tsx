@@ -19,6 +19,7 @@ import {
   buildRows, hostActivityKnown, flatRows, nextFocusIndex, requiredWatermark, sanitizeQuery, searchResults, statusSections, visibleUnder, watermarkRows, workspaceGroups,
   WATERMARK_BASE, type ArchivedFilter, type ContentHit, type GroupBlock, type GroupBy, type Row, type SectionKey,
 } from '../model.ts'
+import { groupNameDirection } from '../../domain/groups.ts'
 import { snoozePresets } from '../../domain/time.ts'
 import type { Readable } from '../store.ts'
 import { threadGroupKey, type Prefs, type Runtime, type SearchPage } from '../runtime.ts'
@@ -441,19 +442,23 @@ export function TaskSidebar({ runtime, wide = true, expandSidebar, useContextMen
         }
       : { id: 'new-session', label: t('group.newSession'), run: () => { runtime.startSessionInGroup(group.id, workspaceIds[0]) } })
     if (sectionKey === 'pinned') {
-      actions.push({ id: 'unpin', label: t('group.unpin'), separatorBefore: true, run: () => { for (const row of members) runtime.unpin(row.sessionId) } })
+      actions.push({ id: 'unpin', label: t('group.unpin'), separatorBefore: true, run: () => { for (const row of members) if (row.native.pinned) runtime.unpin(row.sessionId) } })
     }
+    // Pinned sessions cannot be snoozed or settled; a Pinned heading offers both for the sessions its pin only brought along.
+    const loose = members.filter(row => !row.native.pinned)
+    const inPinned = sectionKey === 'pinned'
     if (sectionKey === 'active' || sectionKey === 'working') {
-      const loose = members.filter(row => !row.native.pinned)
       actions.push({ id: 'pin', label: t('group.pin'), separatorBefore: true, run: () => { for (const row of loose) runtime.pin(row.sessionId) } })
+    }
+    if (sectionKey === 'active' || sectionKey === 'working' || (inPinned && loose.length > 0)) {
       actions.push({
-        id: 'snooze', label: t('group.snooze'), run: () => {},
+        id: 'snooze', label: t(inPinned ? 'group.snoozeUnpinned' : 'group.snooze'), run: () => {},
         children: snoozePresets(now).map(preset => ({
           id: `snooze:${preset.id}`, label: t(`preset.${preset.id}` as Key),
           run: () => { commandForGroup(loose, { kind: 'snooze', until: preset.until }) },
         })),
       })
-      actions.push({ id: 'settle', label: t('group.settle'), run: () => { commandForGroup(loose, { kind: 'settle' }) } })
+      actions.push({ id: 'settle', label: t(inPinned ? 'group.settleUnpinned' : 'group.settle'), run: () => { commandForGroup(loose, { kind: 'settle' }) } })
     }
     if (sectionKey === 'snoozed') {
       actions.push({ id: 'wake', label: t('group.wake'), separatorBefore: true, run: () => { commandForGroup(members, { kind: 'reopen' }) } })
@@ -479,11 +484,14 @@ export function TaskSidebar({ runtime, wide = true, expandSidebar, useContextMen
     return (
       <div key={key} className="t3sb-thread-group" data-thread-group={block.group.id}>
         <GroupRow rowKey={`group:${key}`} icon={<IconLayersOutlineRegular />} title={block.group.name} t={t}
+          fullTitleOnHover titleDirection={groupNameDirection(block.group.name)}
           expanded={!collapsed} count={block.rows.length} status={status} active={collapsed && currentRows.length > 0}
           menuLabel={t('group.actions.aria', { name: block.group.name })}
           onToggle={() => { if (!collapsed) dropMark(key); setCollapsed(key, !collapsed) }}
           menu={threadGroupActions(sectionKey, block)} />
-        {groupBody(key, collapsed ? currentRows : block.rows, !collapsed && sectionKey === 'settled', sectionKey !== 'pinned')}
+        {groupBody(key, collapsed ? currentRows : block.rows, !collapsed && sectionKey === 'settled',
+          // In Pinned, the pin marks which sessions are pinned when the group holds others too.
+          sectionKey !== 'pinned' || block.rows.some(row => !row.native.pinned))}
       </div>
     )
   }

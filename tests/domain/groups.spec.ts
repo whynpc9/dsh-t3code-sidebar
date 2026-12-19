@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  groupNameKey, groupSnoozeUntil, joinGroup, leaveGroup, listedGroupIds, listedGroupNamed, mostUrgentStatus, type GroupMember,
+  cleanGroupName, groupNameDirection, groupNameKey, groupSnoozeUntil, joinGroup, leaveGroup, listedGroupIds, listedGroupNamed, mostUrgentStatus, type GroupMember,
 } from '../../src/domain/groups.ts'
+import { GroupNameSchema } from '../../src/contracts/schema.ts'
 import type { TaskRecord } from '../../src/domain/types.ts'
 import { native, record, T0 } from './fixtures.ts'
 
@@ -33,6 +34,20 @@ describe('thread group membership', () => {
   it('compares names without case or extra spaces', () => {
     expect(groupNameKey('  Launch   Plan ')).toBe(groupNameKey('launch plan'))
     expect(groupNameKey('Launch plan')).not.toBe(groupNameKey('Launch plans'))
+  })
+
+  it('turns control characters of a pasted name into spaces, on the wire too', () => {
+    expect(cleanGroupName('Sprint\tReview\r\n')).toBe('Sprint Review')
+    expect(groupNameKey('Sprint\u0000Review')).toBe(groupNameKey('sprint review'))
+    expect(GroupNameSchema.parse(' Sprint\tReview ')).toBe('Sprint Review')
+    expect(GroupNameSchema.safeParse('\u0007\t').success).toBe(false)
+  })
+
+  it('reads a name in the direction of most of its words', () => {
+    expect(groupNameDirection('Launch plan')).toBe('ltr')
+    expect(groupNameDirection('Q1 تقرير المبيعات')).toBe('rtl')
+    expect(groupNameDirection('Launch שלום')).toBe('ltr')
+    expect(groupNameDirection('2026 · 12')).toBeUndefined()
   })
 })
 
