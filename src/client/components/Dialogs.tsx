@@ -6,7 +6,7 @@
 import { useState, useSyncExternalStore } from 'react'
 import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import { GROUP_NAME_MAX } from '../../contracts/schema.ts'
-import { groupNameKey, isOpenMember, listedGroupIds, listedGroupNamed, type GroupMember } from '../../domain/groups.ts'
+import { cleanGroupName, groupNameDirection, groupNameKey, isOpenMember, listedGroupIds, listedGroupNamed, type GroupMember } from '../../domain/groups.ts'
 import { DEEPSEEK_SCHEDULE, offPeakSnoozeTargets, type OffPeakTarget } from '../../domain/offpeak.ts'
 import { parseLocalDateTime, snoozePresets, validateSnoozeUntil } from '../../domain/time.ts'
 import type { Key } from '../locales.ts'
@@ -272,7 +272,7 @@ export function GroupDialog({ runtime, sessionId, onClose }: { runtime: Runtime;
     if (id != null && isOpenMember(member)) counts.set(id, (counts.get(id) ?? 0) + 1)
   }
   const groups = backend.groups.items.filter(group => listed.has(group.id))
-  const typed = name.trim()
+  const typed = cleanGroupName(name)
   const filter = groupNameKey(typed)
   const shown = filter === '' ? groups : groups.filter(group => groupNameKey(group.name).includes(filter))
   const match = typed === '' ? null : listedGroupNamed(typed, groups, listed)
@@ -311,7 +311,7 @@ export function GroupDialog({ runtime, sessionId, onClose }: { runtime: Runtime;
             <button key={group.id} type="button" role="option" aria-selected={group.id === currentId} disabled={busy}
               className="t3sb-group-option" data-group-id={group.id}
               onClick={() => { void join({ kind: 'existing', id: group.id }) }}>
-              <span className="t3sb-group-option-name">{group.name}</span>
+              <span className="t3sb-group-option-name" dir={groupNameDirection(group.name)}>{group.name}</span>
               <span className="t3sb-group-option-meta">
                 {group.id === currentId ? t('group.current') : t('group.members', { n: counts.get(group.id) ?? 0 })}
               </span>
@@ -329,11 +329,12 @@ export function RenameGroupDialog({ runtime, groupId, title, onClose }: { runtim
   const [name, setName] = useState(title)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const unchanged = name.trim() === '' || name.trim() === title
+  const typed = cleanGroupName(name)
+  const unchanged = typed === '' || typed === title
   const submit = async () => {
     if (unchanged || busy) return
     setBusy(true)
-    const result = await runtime.groupCommand(groupId, { kind: 'rename', name: name.trim() })
+    const result = await runtime.groupCommand(groupId, { kind: 'rename', name: typed })
     setBusy(false)
     if (result.ok) onClose()
     else setError(errorText(t, result.code))

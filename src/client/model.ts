@@ -259,6 +259,16 @@ export function statusSections(rows: readonly Row[], filter: ArchivedFilter, opt
     if (key === 'working' && (!workingSection || groupOf(row, catalog) !== null)) key = 'active'
     if (key !== null) buckets.get(key)!.push(row)
   }
+  // A pinned member keeps its whole group in Pinned; snoozed and settled sessions stay in their own sections.
+  const pinnedGroups = new Set(buckets.get('pinned')!.map(row => groupOf(row, catalog)?.id))
+  pinnedGroups.delete(undefined)
+  if (pinnedGroups.size > 0) {
+    const stay: Row[] = []
+    for (const row of buckets.get('active')!) {
+      (pinnedGroups.has(groupOf(row, catalog)?.id) ? buckets.get('pinned')! : stay).push(row)
+    }
+    buckets.set('active', stay)
+  }
   const sections: Section[] = []
   for (const placement of PLACEMENTS) {
     const compare = comparatorFor(placement)

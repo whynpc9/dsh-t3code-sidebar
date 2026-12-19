@@ -444,6 +444,24 @@ describe('thread groups in status sections', () => {
     expect(ids(block.rows)).toEqual(['b'])
   })
 
+  it('keeps a whole group in Pinned while one of its sessions is pinned, except its parked sessions', () => {
+    const base = inputs()
+    const rows = buildRows({
+      ...base,
+      tasks: new Map([
+        // a is idle, b runs, c is snoozed, d is pinned.
+        ['a', view('a', { id: 'g-old', joinedAt: NOW - 3 })],
+        ['b', view('b', { id: 'g-old', joinedAt: NOW - 2 })],
+        ['c', { ...base.tasks.get('c')!, record: { ...base.tasks.get('c')!.record, group: { id: 'g-old', joinedAt: NOW - 1 } } }],
+        ['d', view('d', { id: 'g-old', joinedAt: NOW })],
+      ]),
+    })
+    const layout = (options: Parameters<typeof statusSections>[2]) =>
+      Object.fromEntries(statusSections(rows, 'default', options).map(section => [section.key, ids(section.rows)]))
+    expect(layout({ workingSection: true, groups })).toEqual({ pinned: ['a', 'b', 'd'], active: ['cur'], snoozed: ['c'] })
+    expect(layout({ workingSection: true })).toEqual({ pinned: ['d'], active: ['cur', 'a'], working: ['b'], snoozed: ['c'] })
+  })
+
   it('gives a group a heading in each section it has sessions in, and never groups archived rows', () => {
     const base = inputs()
     const rows = buildRows({

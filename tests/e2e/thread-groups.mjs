@@ -158,6 +158,63 @@ try {
   await page.screenshot({ path: join(outDir, '22-collapsed.png') })
   await page.locator('[data-thread-group] > .t3sb-group-row', { hasText: 'Launch v2' }).click()
 
+  // G13: pinning one session brings the whole group into Pinned; only that session shows the pin.
+  const pinButton = async (sessionId, name) => {
+    await rowIn(page, sessionId).hover()
+    await rowIn(page, sessionId).getByRole('button', { name, exact: true }).click()
+  }
+  await pinButton(second, 'Pin session')
+  const pinnedGroup = await waitFor(async () => {
+    const groups = await groupsInView(page)
+    return groups.length === 1 && groups[0].section === 'pinned' && groups[0].rows.length === 3 ? groups[0] : null
+  }, 10000)
+  const marked = await page.evaluate(() => [...document.querySelectorAll('[data-thread-group] .t3sb-session-row')]
+    .filter(row => row.querySelector('.t3sb-indicator[title="Pinned"]') !== null).map(row => row.getAttribute('data-session-id')))
+  record('G13.pinned-session-brings-group', pinnedGroup !== null && marked.join() === second, JSON.stringify({ groups: await groupsInView(page), marked }))
+  await page.mouse.move(700, 700)
+  await page.screenshot({ path: join(outDir, '23-pinned-group.png') })
+
+  // G14: the Pinned heading settles the unpinned sessions only; "Unpin group" returns the pinned one to Active.
+  await headingMenu(page, 'Launch v2', ['Settle unpinned sessions'])
+  const split = await waitFor(async () => {
+    const groups = await groupsInView(page)
+    return groups.find(group => group.section === 'pinned')?.rows.join() === second && groups.some(group => group.section === 'settled') ? groups : null
+  }, 20000)
+  await page.locator('[data-section="settled"] [data-thread-group] > .t3sb-group-row').click()
+  const settledRows = (await groupsInView(page)).find(group => group.section === 'settled')?.rows ?? []
+  await page.locator('[data-section="settled"] [data-thread-group] > .t3sb-group-row').hover()
+  await page.locator('[data-section="settled"] [data-thread-group] > .t3sb-group-row').getByRole('button', { name: 'Actions for group Launch v2' }).click()
+  await page.getByRole('menuitem', { name: 'Unsettle group', exact: true }).click()
+  const regrouped = await waitFor(async () => (await groupsInView(page)).find(group => group.section === 'pinned' && group.rows.length === 3), 20000)
+  await headingMenu(page, 'Launch v2', ['Unpin group'])
+  const unpinned = await waitFor(async () => {
+    const groups = await groupsInView(page)
+    return groups.length === 1 && groups[0].section === 'active' && groups[0].rows.length === 3 ? groups : null
+  }, 10000)
+  record('G14.pinned-heading-actions', split !== null && settledRows.length === 2 && regrouped !== null && unpinned !== null,
+    JSON.stringify({ split, settledRows, regrouped: regrouped !== null, after: await groupsInView(page) }))
+
+  // G15: a pasted tab becomes a space, and hovering a cut-off name shows all of it (a short one shows nothing).
+  const titleOf = text => page.locator('[data-thread-group] .t3sb-group-row .t3sb-title', { hasText: text })
+  const countOf = text => page.getByText(text, { exact: true }).count()
+  await titleOf('Launch v2').hover()
+  await page.waitForTimeout(1200)
+  const shortShown = await countOf('Launch v2')
+  const longName = 'Loading states and approval flow audit for the settings pages'
+  await headingMenu(page, 'Launch v2', ['Rename group'])
+  await page.getByLabel('Group name').first().fill(longName.replace('states and', 'states\tand'))
+  await page.getByLabel('Group name').first().press('Enter')
+  const cleaned = await waitFor(async () => (await groupsInView(page)).find(group => group.title === longName), 10000)
+  await page.mouse.move(700, 700)
+  await titleOf(longName).hover()
+  const longShown = await waitFor(async () => await countOf(longName) === 2, 5000)
+  await page.screenshot({ path: join(outDir, '24-long-name.png') })
+  record('G15.name-cleanup-and-hover', cleaned !== null && shortShown === 1 && longShown !== null, JSON.stringify({ cleaned: cleaned !== null, shortShown, longShown }))
+  await headingMenu(page, longName, ['Rename group'])
+  await page.getByLabel('Group name').first().fill('Launch v2')
+  await page.getByLabel('Group name').first().press('Enter')
+  await waitFor(async () => (await groupsInView(page)).find(group => group.title === 'Launch v2'), 10000)
+
   // G08: "New session in group" joins once its first message is sent.
   const before = new Set((await groupsInView(page)).flatMap(group => group.rows))
   await headingMenu(page, 'Launch v2', ['New session in group'])
